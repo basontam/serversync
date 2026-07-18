@@ -1,0 +1,392 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0A0000010000000000000001 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000010000000000000011 /* App.swift */; };
+		0A0000010000000000000002 /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000010000000000000012 /* Workspace.swift */; };
+		0A0000010000000000000003 /* AppConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000010000000000000013 /* AppConfig.swift */; };
+		0A0000010000000000000004 /* SyncResult.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000010000000000000014 /* SyncResult.swift */; };
+		0A0000010000000000000005 /* ShellCommand.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000010000000000000015 /* ShellCommand.swift */; };
+		0A0000010000000000000006 /* SSHService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000010000000000000016 /* SSHService.swift */; };
+		0A0000010000000000000007 /* RsyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000010000000000000017 /* RsyncService.swift */; };
+		0A0000010000000000000008 /* ClaudeStatusService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000010000000000000018 /* ClaudeStatusService.swift */; };
+		0A0000010000000000000009 /* ConfigStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000010000000000000019 /* ConfigStore.swift */; };
+		0A000001000000000000000A /* LogStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A000001000000000000001A /* LogStore.swift */; };
+		0A000001000000000000000B /* MenuBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A000001000000000000001B /* MenuBarView.swift */; };
+		0A000001000000000000000C /* WorkspaceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A000001000000000000001C /* WorkspaceSettingsView.swift */; };
+		0A000001000000000000000D /* SyncPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A000001000000000000001D /* SyncPreviewView.swift */; };
+		0A000001000000000000000E /* LogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A000001000000000000001E /* LogView.swift */; };
+		0A0000010000000000000030 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0A0000010000000000000031 /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		0A0000010000000000000010 /* ClaudeRemoteWorkspace.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ClaudeRemoteWorkspace.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		0A0000010000000000000011 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+		0A0000010000000000000012 /* Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workspace.swift; sourceTree = "<group>"; };
+		0A0000010000000000000013 /* AppConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppConfig.swift; sourceTree = "<group>"; };
+		0A0000010000000000000014 /* SyncResult.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncResult.swift; sourceTree = "<group>"; };
+		0A0000010000000000000015 /* ShellCommand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellCommand.swift; sourceTree = "<group>"; };
+		0A0000010000000000000016 /* SSHService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SSHService.swift; sourceTree = "<group>"; };
+		0A0000010000000000000017 /* RsyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RsyncService.swift; sourceTree = "<group>"; };
+		0A0000010000000000000018 /* ClaudeStatusService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeStatusService.swift; sourceTree = "<group>"; };
+		0A0000010000000000000019 /* ConfigStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigStore.swift; sourceTree = "<group>"; };
+		0A000001000000000000001A /* LogStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogStore.swift; sourceTree = "<group>"; };
+		0A000001000000000000001B /* MenuBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarView.swift; sourceTree = "<group>"; };
+		0A000001000000000000001C /* WorkspaceSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSettingsView.swift; sourceTree = "<group>"; };
+		0A000001000000000000001D /* SyncPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncPreviewView.swift; sourceTree = "<group>"; };
+		0A000001000000000000001E /* LogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogView.swift; sourceTree = "<group>"; };
+		0A000001000000000000001F /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
+		0A0000010000000000000031 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		0A0000010000000000000020 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0A0000010000000000000021 = {
+			isa = PBXGroup;
+			children = (
+				0A0000010000000000000022 /* ClaudeRemoteWorkspace */,
+				0A000001000000000000001F /* README.md */,
+				0A0000010000000000000026 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		0A0000010000000000000022 /* ClaudeRemoteWorkspace */ = {
+			isa = PBXGroup;
+			children = (
+				0A0000010000000000000011 /* App.swift */,
+				0A0000010000000000000031 /* Assets.xcassets */,
+				0A0000010000000000000023 /* Models */,
+				0A0000010000000000000024 /* Services */,
+				0A0000010000000000000025 /* Views */,
+			);
+			path = ClaudeRemoteWorkspace;
+			sourceTree = "<group>";
+		};
+		0A0000010000000000000023 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				0A0000010000000000000012 /* Workspace.swift */,
+				0A0000010000000000000013 /* AppConfig.swift */,
+				0A0000010000000000000014 /* SyncResult.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		0A0000010000000000000024 /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				0A0000010000000000000015 /* ShellCommand.swift */,
+				0A0000010000000000000016 /* SSHService.swift */,
+				0A0000010000000000000017 /* RsyncService.swift */,
+				0A0000010000000000000018 /* ClaudeStatusService.swift */,
+				0A0000010000000000000019 /* ConfigStore.swift */,
+				0A000001000000000000001A /* LogStore.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		0A0000010000000000000025 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				0A000001000000000000001B /* MenuBarView.swift */,
+				0A000001000000000000001C /* WorkspaceSettingsView.swift */,
+				0A000001000000000000001D /* SyncPreviewView.swift */,
+				0A000001000000000000001E /* LogView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		0A0000010000000000000026 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				0A0000010000000000000010 /* ClaudeRemoteWorkspace.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		0A0000010000000000000027 /* ClaudeRemoteWorkspace */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0A0000010000000000000028 /* Build configuration list for PBXNativeTarget "ClaudeRemoteWorkspace" */;
+			buildPhases = (
+				0A0000010000000000000029 /* Sources */,
+				0A0000010000000000000032 /* Resources */,
+				0A0000010000000000000020 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ClaudeRemoteWorkspace;
+			productName = ClaudeRemoteWorkspace;
+			productReference = 0A0000010000000000000010 /* ClaudeRemoteWorkspace.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		0A000001000000000000002A /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2650;
+				LastUpgradeCheck = 2650;
+				TargetAttributes = {
+					0A0000010000000000000027 = {
+						CreatedOnToolsVersion = 26.5;
+					};
+				};
+			};
+			buildConfigurationList = 0A000001000000000000002B /* Build configuration list for PBXProject "ClaudeRemoteWorkspace" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 0A0000010000000000000021;
+			productRefGroup = 0A0000010000000000000026 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				0A0000010000000000000027 /* ClaudeRemoteWorkspace */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		0A0000010000000000000032 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0A0000010000000000000030 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		0A0000010000000000000029 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0A0000010000000000000001 /* App.swift in Sources */,
+				0A0000010000000000000002 /* Workspace.swift in Sources */,
+				0A0000010000000000000003 /* AppConfig.swift in Sources */,
+				0A0000010000000000000004 /* SyncResult.swift in Sources */,
+				0A0000010000000000000005 /* ShellCommand.swift in Sources */,
+				0A0000010000000000000006 /* SSHService.swift in Sources */,
+				0A0000010000000000000007 /* RsyncService.swift in Sources */,
+				0A0000010000000000000008 /* ClaudeStatusService.swift in Sources */,
+				0A0000010000000000000009 /* ConfigStore.swift in Sources */,
+				0A000001000000000000000A /* LogStore.swift in Sources */,
+				0A000001000000000000000B /* MenuBarView.swift in Sources */,
+				0A000001000000000000000C /* WorkspaceSettingsView.swift in Sources */,
+				0A000001000000000000000D /* SyncPreviewView.swift in Sources */,
+				0A000001000000000000000E /* LogView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		0A000001000000000000002C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		0A000001000000000000002D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		0A000001000000000000002E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Claude Remote Workspace";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				INFOPLIST_KEY_LSUIElement = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.example-user.ClaudeRemoteWorkspace";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		0A000001000000000000002F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Claude Remote Workspace";
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				INFOPLIST_KEY_LSUIElement = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.example-user.ClaudeRemoteWorkspace";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		0A000001000000000000002B /* Build configuration list for PBXProject "ClaudeRemoteWorkspace" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0A000001000000000000002C /* Debug */,
+				0A000001000000000000002D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		0A0000010000000000000028 /* Build configuration list for PBXNativeTarget "ClaudeRemoteWorkspace" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0A000001000000000000002E /* Debug */,
+				0A000001000000000000002F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 0A000001000000000000002A /* Project object */;
+}

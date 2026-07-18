@@ -1,0 +1,25 @@
+.DS_Store
+
+# Xcode user state and build outputs
+DerivedData/
+build/
+*.xcuserstate
+xcuserdata/
+
+# Swift Package Manager build output
+.build/
+
+# Local app data, logs, and archives
+*.log
+*.xcarchive
+*.dSYM
+
+# Local secrets and SSH material
+.env
+.env.*
+*.pem
+*.key
+id_rsa
+id_ed25519
+*.p12
+*.pfx
