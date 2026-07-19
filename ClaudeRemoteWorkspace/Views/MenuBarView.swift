@@ -11,10 +11,15 @@ struct MenuBarView: View {
     @State private var isBusy = false
     @State private var remoteWatchTask: Task<Void, Never>?
     @State private var lastRemoteChangeSignature = ""
+    @State private var pendingRemoteChangeSignature = ""
+    @State private var pendingRemoteChangeFirstSeen: Date?
+    @State private var lastRemoteNotificationDate: Date?
 
     private let sshService = SSHService()
     private let rsyncService = RsyncService()
     private let claudeService = ClaudeStatusService()
+    private let remoteChangeStableSeconds: TimeInterval = 120
+    private let remoteNotificationCooldownSeconds: TimeInterval = 600
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -366,8 +371,7 @@ struct MenuBarView: View {
         configStore.lastSyncPreview = result
         finishSyncProgress(result, totalCount: totalCount)
         if direction == .download, result.isSuccess {
-            configStore.setRemoteChangeBadgeCount(0)
-            lastRemoteChangeSignature = ""
+            resetRemoteChangeState()
         }
         logStore.append(action: actionName, workspace: selection.label, result: result.isSuccess ? "OK" : "Failed", details: selection.details(result.output))
         showWindow(id: "sync-preview")
@@ -391,7 +395,7 @@ struct MenuBarView: View {
         )
 
         guard progressTotal(for: previewResult) > 0 else {
-            configStore.setRemoteChangeBadgeCount(0)
+            resetRemoteChangeState()
             showWindow(id: "sync-preview")
             return
         }
@@ -600,7 +604,7 @@ struct MenuBarView: View {
             if result.isSuccess, total > 0 {
                 configStore.setRemoteChangeBadgeCount(total)
                 logStore.append(action: "Watch Remote Changes", workspace: selection.label, result: "Changes", details: selection.details(result.output))
-                if signature != lastRemoteChangeSignature {
+                if shouldNotifyRemoteChanges(signature: signature) {
                     lastRemoteChangeSignature = signature
                     NotificationService.shared.notifyRemoteChanges(
                         workspaceName: selection.label,
@@ -611,8 +615,7 @@ struct MenuBarView: View {
                 }
             } else {
                 if result.isSuccess {
-                    configStore.setRemoteChangeBadgeCount(0)
-                    lastRemoteChangeSignature = ""
+                    resetRemoteChangeState()
                 }
                 if showNoChanges {
                     logStore.append(action: "Watch Remote Changes", workspace: selection.label, result: result.isSuccess ? "No changes" : "Failed", details: selection.details(result.output))
@@ -628,6 +631,41 @@ struct MenuBarView: View {
                 NotificationService.shared.notifyRemoteCheckFailed(workspaceName: selection.label, message: error.localizedDescription)
             }
         }
+    }
+
+    private func shouldNotifyRemoteChanges(signature: String) -> Bool {
+        let now = Date()
+        if signature != pendingRemoteChangeSignature {
+            pendingRemoteChangeSignature = signature
+            pendingRemoteChangeFirstSeen = now
+            return false
+        }
+
+        let firstSeen = pendingRemoteChangeFirstSeen ?? now
+        pendingRemoteChangeFirstSeen = firstSeen
+        guard now.timeIntervalSince(firstSeen) >= remoteChangeStableSeconds else {
+            return false
+        }
+
+        if let lastRemoteNotificationDate,
+           now.timeIntervalSince(lastRemoteNotificationDate) < remoteNotificationCooldownSeconds {
+            return false
+        }
+
+        guard signature != lastRemoteChangeSignature else {
+            return false
+        }
+
+        lastRemoteNotificationDate = now
+        return true
+    }
+
+    private func resetRemoteChangeState() {
+        configStore.setRemoteChangeBadgeCount(0)
+        lastRemoteChangeSignature = ""
+        pendingRemoteChangeSignature = ""
+        pendingRemoteChangeFirstSeen = nil
+        lastRemoteNotificationDate = nil
     }
 
     private func restartRemoteWatch() {
