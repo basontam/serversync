@@ -11,10 +11,22 @@ struct ClaudeRemoteWorkspaceApp: App {
                 .environmentObject(configStore)
                 .environmentObject(logStore)
         } label: {
-            HStack(spacing: 4) {
-                Image("MenuBarIcon")
-                    .renderingMode(.template)
-                Text("CRW")
+            ZStack(alignment: .topTrailing) {
+                HStack(spacing: 4) {
+                    Image("MenuBarIcon")
+                        .renderingMode(.template)
+                    Text("CRW")
+                }
+
+                if configStore.remoteChangeBadgeCount > 0 {
+                    Text(badgeText(configStore.remoteChangeBadgeCount))
+                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: 15, minHeight: 15)
+                        .background(Capsule().fill(Color.red))
+                        .offset(x: 12, y: -8)
+                }
             }
         }
         .menuBarExtraStyle(.menu)
@@ -41,5 +53,9 @@ struct ClaudeRemoteWorkspaceApp: App {
                 .frame(minWidth: 720, minHeight: 440)
         }
         .defaultSize(width: 900, height: 520)
+    }
+
+    private func badgeText(_ count: Int) -> String {
+        count > 99 ? "99+" : "\(count)"
     }
 }

@@ -200,6 +200,9 @@ struct SyncPreviewView: View {
             }
             configStore.lastSyncPreview = result
             finishSyncProgress(result, totalCount: totalCount)
+            if preview.direction == .download, result.isSuccess {
+                configStore.setRemoteChangeBadgeCount(0)
+            }
             logStore.append(action: preview.direction.title, workspace: preview.workspaceName, result: result.isSuccess ? "OK" : "Failed", details: result.output)
         } catch {
             failSyncProgress(preview: preview, error: error)

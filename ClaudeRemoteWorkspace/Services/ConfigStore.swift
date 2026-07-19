@@ -5,6 +5,7 @@ final class ConfigStore: ObservableObject {
     @Published var config: AppConfig = .default
     @Published var lastSyncPreview: SyncResult?
     @Published var currentSyncProgress: SyncProgress?
+    @Published var remoteChangeBadgeCount = 0
 
     private let configURL: URL
 
@@ -44,6 +45,37 @@ final class ConfigStore: ObservableObject {
             config.currentWorkspaceID = config.workspaces.first?.id
         }
         save()
+    }
+
+    func remember(_ bookmark: SyncBookmark, direction: SyncDirection) {
+        switch direction {
+        case .download:
+            config.lastDownloadSelection = bookmark
+        case .upload:
+            config.lastUploadSelection = bookmark
+        }
+        save()
+    }
+
+    func bookmark(for direction: SyncDirection, workspace: Workspace) -> SyncBookmark? {
+        let bookmark: SyncBookmark?
+        switch direction {
+        case .download:
+            bookmark = config.lastDownloadSelection
+        case .upload:
+            bookmark = config.lastUploadSelection
+        }
+        guard bookmark?.workspaceID == workspace.id else { return nil }
+        return bookmark
+    }
+
+    func setRemoteWatchEnabled(_ enabled: Bool) {
+        config.remoteWatchEnabled = enabled
+        save()
+    }
+
+    func setRemoteChangeBadgeCount(_ count: Int) {
+        remoteChangeBadgeCount = max(0, count)
     }
 
     func load() {

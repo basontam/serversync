@@ -9,6 +9,8 @@ struct MenuBarView: View {
     @State private var health: ConnectionHealth = .unknown
     @State private var statusLine = "Not checked"
     @State private var isBusy = false
+    @State private var remoteWatchTask: Task<Void, Never>?
+    @State private var lastRemoteChangeSignature = ""
 
     private let sshService = SSHService()
     private let rsyncService = RsyncService()
@@ -35,7 +37,16 @@ struct MenuBarView: View {
         }
         .frame(width: 300)
         .task {
+            await NotificationService.shared.configure()
             await checkStatus()
+            restartRemoteWatch()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .remoteChangeReviewRequested)) { _ in
+            configStore.setRemoteChangeBadgeCount(0)
+            showWindow(id: "sync-preview")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .remoteChangeDownloadRequested)) { _ in
+            Task { await executePreparedDownloadFromNotification() }
         }
     }
 
@@ -94,6 +105,23 @@ struct MenuBarView: View {
                 Label("Download to Local", systemImage: "arrow.down.circle")
             }
             .disabled(isBusy)
+
+            Button {
+                Task { await checkRemoteChanges(showNoChanges: true) }
+            } label: {
+                Label("Check Remote Changes", systemImage: "bell.badge")
+            }
+            .disabled(isBusy || configStore.currentWorkspace == nil)
+
+            Toggle(isOn: Binding(
+                get: { configStore.config.remoteWatchEnabled },
+                set: { enabled in
+                    configStore.setRemoteWatchEnabled(enabled)
+                    restartRemoteWatch()
+                }
+            )) {
+                Label("Watch Remote Changes", systemImage: "bell")
+            }
         }
     }
 
@@ -288,42 +316,105 @@ struct MenuBarView: View {
                 return
             }
 
-            let totalCount = max(progressTotal(for: previewResult), 1)
-            configStore.currentSyncProgress = SyncProgress(
-                direction: direction,
-                workspaceName: selection.label,
-                currentFile: "Preparing sync...",
-                completedCount: 0,
-                totalCount: totalCount,
-                outputTail: previewResult.output,
-                isRunning: true,
-                isSuccess: nil
-            )
-            showWindow(id: "sync-preview")
-
-            let result = try await rsyncService.execute(
+            try await runPreparedSync(
+                previewResult,
                 direction: direction,
                 workspace: workspace,
-                localPath: selection.localPath,
-                remotePath: selection.remotePath,
-                workspaceName: selection.label,
-                expectedCount: totalCount
-            ) { update in
-                Task { @MainActor in
-                    updateSyncProgress(update, totalCount: totalCount)
-                }
-            }
-            configStore.lastSyncPreview = result
-            finishSyncProgress(result, totalCount: totalCount)
-            logStore.append(action: direction.title, workspace: selection.label, result: result.isSuccess ? "OK" : "Failed", details: selection.details(result.output))
-            showWindow(id: "sync-preview")
-            if !result.isSuccess {
-                showMessage(title: "\(direction.title) Failed", text: result.output)
-            }
+                selection: selection,
+                actionName: direction.title
+            )
         } catch {
             failSyncProgress(direction: direction, workspaceName: selection.label, error: error)
             logStore.append(action: direction.title, workspace: selection.label, result: "Failed", details: error.localizedDescription)
             showMessage(title: "\(direction.title) Failed", text: error.localizedDescription)
+        }
+        isBusy = false
+    }
+
+    private func runPreparedSync(
+        _ previewResult: SyncResult,
+        direction: SyncDirection,
+        workspace: Workspace,
+        selection: SyncSelection,
+        actionName: String
+    ) async throws {
+        let totalCount = max(progressTotal(for: previewResult), 1)
+        configStore.currentSyncProgress = SyncProgress(
+            direction: direction,
+            workspaceName: selection.label,
+            currentFile: "Preparing sync...",
+            completedCount: 0,
+            totalCount: totalCount,
+            outputTail: previewResult.output,
+            isRunning: true,
+            isSuccess: nil
+        )
+        showWindow(id: "sync-preview")
+
+        let result = try await rsyncService.execute(
+            direction: direction,
+            workspace: workspace,
+            localPath: selection.localPath,
+            remotePath: selection.remotePath,
+            workspaceName: selection.label,
+            expectedCount: totalCount
+        ) { update in
+            Task { @MainActor in
+                updateSyncProgress(update, totalCount: totalCount)
+            }
+        }
+        configStore.lastSyncPreview = result
+        finishSyncProgress(result, totalCount: totalCount)
+        if direction == .download, result.isSuccess {
+            configStore.setRemoteChangeBadgeCount(0)
+            lastRemoteChangeSignature = ""
+        }
+        logStore.append(action: actionName, workspace: selection.label, result: result.isSuccess ? "OK" : "Failed", details: selection.details(result.output))
+        showWindow(id: "sync-preview")
+        if !result.isSuccess {
+            showMessage(title: "\(direction.title) Failed", text: result.output)
+        }
+    }
+
+    private func executePreparedDownloadFromNotification() async {
+        guard let workspace = configStore.currentWorkspace else { return }
+        guard let previewResult = configStore.lastSyncPreview, previewResult.direction == .download else {
+            await checkRemoteChanges(showNoChanges: false)
+            return
+        }
+
+        let selection = SyncSelection(
+            label: previewResult.workspaceName,
+            localPath: previewResult.localPath,
+            remotePath: previewResult.remotePath,
+            remoteDisplayPath: "\(workspace.sshHost):\(previewResult.remotePath)"
+        )
+
+        guard progressTotal(for: previewResult) > 0 else {
+            configStore.setRemoteChangeBadgeCount(0)
+            showWindow(id: "sync-preview")
+            return
+        }
+
+        guard previewResult.sensitiveMatches.isEmpty else {
+            showWindow(id: "sync-preview")
+            showMessage(title: "Download Blocked", text: "Sensitive files require manual review.")
+            return
+        }
+
+        isBusy = true
+        do {
+            try await runPreparedSync(
+                previewResult,
+                direction: .download,
+                workspace: workspace,
+                selection: selection,
+                actionName: "Notification Download"
+            )
+        } catch {
+            failSyncProgress(direction: .download, workspaceName: selection.label, error: error)
+            logStore.append(action: "Notification Download", workspace: selection.label, result: "Failed", details: error.localizedDescription)
+            showMessage(title: "Download Failed", text: error.localizedDescription)
         }
         isBusy = false
     }
@@ -484,7 +575,96 @@ struct MenuBarView: View {
         isBusy = false
     }
 
+    private func checkRemoteChanges(showNoChanges: Bool) async {
+        guard let workspace = configStore.currentWorkspace else { return }
+        guard let selection = rememberedSelection(.download, workspace: workspace) else {
+            if showNoChanges {
+                showMessage(title: "No Saved Download Target", text: "Run Download to Local once and choose the remote/local folders. CRW will remember that pair for future checks.")
+            }
+            return
+        }
+
+        do {
+            let result = try await rsyncService.preview(
+                direction: .download,
+                workspace: workspace,
+                localPath: selection.localPath,
+                remotePath: selection.remotePath,
+                workspaceName: selection.label
+            )
+            configStore.lastSyncPreview = result
+            configStore.currentSyncProgress = nil
+            let total = progressTotal(for: result)
+            let signature = remoteChangeSignature(for: result)
+
+            if result.isSuccess, total > 0 {
+                configStore.setRemoteChangeBadgeCount(total)
+                logStore.append(action: "Watch Remote Changes", workspace: selection.label, result: "Changes", details: selection.details(result.output))
+                if signature != lastRemoteChangeSignature {
+                    lastRemoteChangeSignature = signature
+                    NotificationService.shared.notifyRemoteChanges(
+                        workspaceName: selection.label,
+                        added: result.addedCount,
+                        changed: result.changedCount + result.skippedCount,
+                        deleted: result.deletedCount
+                    )
+                }
+            } else {
+                if result.isSuccess {
+                    configStore.setRemoteChangeBadgeCount(0)
+                    lastRemoteChangeSignature = ""
+                }
+                if showNoChanges {
+                    logStore.append(action: "Watch Remote Changes", workspace: selection.label, result: result.isSuccess ? "No changes" : "Failed", details: selection.details(result.output))
+                    showWindow(id: "sync-preview")
+                    showMessage(title: result.isSuccess ? "No Remote Changes" : "Remote Check Failed", text: result.output.isEmpty ? selection.summary : result.output)
+                }
+            }
+        } catch {
+            logStore.append(action: "Watch Remote Changes", workspace: selection.label, result: "Failed", details: error.localizedDescription)
+            if showNoChanges {
+                showMessage(title: "Remote Check Failed", text: error.localizedDescription)
+            } else {
+                NotificationService.shared.notifyRemoteCheckFailed(workspaceName: selection.label, message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func restartRemoteWatch() {
+        remoteWatchTask?.cancel()
+        remoteWatchTask = nil
+
+        guard configStore.config.remoteWatchEnabled else { return }
+        remoteWatchTask = Task {
+            while !Task.isCancelled {
+                await checkRemoteChanges(showNoChanges: false)
+                let interval = max(configStore.config.remoteWatchIntervalSeconds, 30)
+                try? await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
+            }
+        }
+    }
+
+    private func remoteChangeSignature(for result: SyncResult) -> String {
+        [
+            result.workspaceName,
+            result.localPath,
+            result.remotePath,
+            result.output
+        ].joined(separator: "\n")
+    }
+
     private func selectSyncTarget(_ direction: SyncDirection, workspace: Workspace) async -> SyncSelection? {
+        if let remembered = rememberedSelection(direction, workspace: workspace) {
+            switch chooseRememberedSelection(direction, selection: remembered) {
+            case .useLast:
+                return remembered
+            case .chooseOther:
+                break
+            case .cancel:
+                return nil
+            }
+        }
+
         switch direction {
         case .upload:
             guard let localURL = pickLocalFolder(
@@ -494,12 +674,14 @@ struct MenuBarView: View {
                 return nil
             }
             let folderName = localURL.lastPathComponent
-            return SyncSelection(
+            let selection = SyncSelection(
                 label: "\(workspace.name)/\(folderName)",
                 localPath: localURL.path,
                 remotePath: workspace.remotePath.appendingPathComponent(folderName),
                 remoteDisplayPath: "\(workspace.sshHost):\(workspace.remotePath.appendingPathComponent(folderName))"
             )
+            remember(selection, direction: direction, workspace: workspace)
+            return selection
         case .download:
             do {
                 isBusy = true
@@ -520,17 +702,67 @@ struct MenuBarView: View {
                 }
                 let localURL = localParentURL.appendingPathComponent(remoteFolderName, isDirectory: true)
                 let remotePath = workspace.remotePath.appendingPathComponent(remoteFolderName)
-                return SyncSelection(
+                let selection = SyncSelection(
                     label: "\(workspace.name)/\(remoteFolderName)",
                     localPath: localURL.path,
                     remotePath: remotePath,
                     remoteDisplayPath: "\(workspace.sshHost):\(remotePath)"
                 )
+                remember(selection, direction: direction, workspace: workspace)
+                return selection
             } catch {
                 isBusy = false
                 showMessage(title: "Load Remote Folders Failed", text: error.localizedDescription)
                 return nil
             }
+        }
+    }
+
+    private func remember(_ selection: SyncSelection, direction: SyncDirection, workspace: Workspace) {
+        configStore.remember(
+            SyncBookmark(
+                workspaceID: workspace.id,
+                label: selection.label,
+                localPath: selection.localPath,
+                remotePath: selection.remotePath,
+                remoteDisplayPath: selection.remoteDisplayPath
+            ),
+            direction: direction
+        )
+    }
+
+    private func rememberedSelection(_ direction: SyncDirection, workspace: Workspace) -> SyncSelection? {
+        guard let bookmark = configStore.bookmark(for: direction, workspace: workspace) else { return nil }
+        return SyncSelection(
+            label: bookmark.label,
+            localPath: bookmark.localPath,
+            remotePath: bookmark.remotePath,
+            remoteDisplayPath: bookmark.remoteDisplayPath
+        )
+    }
+
+    private enum RememberedSelectionChoice {
+        case useLast
+        case chooseOther
+        case cancel
+    }
+
+    private func chooseRememberedSelection(_ direction: SyncDirection, selection: SyncSelection) -> RememberedSelectionChoice {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Use Last \(direction.title) Target?"
+        alert.informativeText = selection.summary
+        alert.addButton(withTitle: "Use Last")
+        alert.addButton(withTitle: "Choose Other")
+        alert.addButton(withTitle: "Cancel")
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            return .useLast
+        case .alertSecondButtonReturn:
+            return .chooseOther
+        default:
+            return .cancel
         }
     }
 
