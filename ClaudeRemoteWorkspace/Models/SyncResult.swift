@@ -34,6 +34,20 @@ struct SyncResult: Identifiable, Equatable {
     var isSuccess: Bool {
         exitCode == 0
     }
+
+    func fillingEmptyExecutionOutput(from preview: SyncResult) -> SyncResult {
+        guard isSuccess, output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return self
+        }
+        var result = self
+        result.output = preview.output
+        result.addedCount = preview.addedCount
+        result.changedCount = preview.changedCount
+        result.deletedCount = preview.deletedCount
+        result.skippedCount = preview.skippedCount
+        result.sensitiveMatches = preview.sensitiveMatches
+        return result
+    }
 }
 
 struct SyncProgress: Equatable {

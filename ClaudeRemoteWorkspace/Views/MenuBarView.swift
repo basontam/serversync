@@ -356,7 +356,7 @@ struct MenuBarView: View {
         )
         showWindow(id: "sync-preview")
 
-        let result = try await rsyncService.execute(
+        let executionResult = try await rsyncService.execute(
             direction: direction,
             workspace: workspace,
             localPath: selection.localPath,
@@ -368,6 +368,7 @@ struct MenuBarView: View {
                 updateSyncProgress(update, totalCount: totalCount)
             }
         }
+        let result = executionResult.fillingEmptyExecutionOutput(from: previewResult)
         configStore.lastSyncPreview = result
         finishSyncProgress(result, totalCount: totalCount)
         if direction == .download, result.isSuccess {

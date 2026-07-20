@@ -186,7 +186,7 @@ struct SyncPreviewView: View {
             isSuccess: nil
         )
         do {
-            let result = try await rsyncService.execute(
+            let executionResult = try await rsyncService.execute(
                 direction: preview.direction,
                 workspace: workspace,
                 localPath: preview.localPath,
@@ -198,6 +198,7 @@ struct SyncPreviewView: View {
                     updateSyncProgress(update, totalCount: totalCount)
                 }
             }
+            let result = executionResult.fillingEmptyExecutionOutput(from: preview)
             configStore.lastSyncPreview = result
             finishSyncProgress(result, totalCount: totalCount)
             if preview.direction == .download, result.isSuccess {

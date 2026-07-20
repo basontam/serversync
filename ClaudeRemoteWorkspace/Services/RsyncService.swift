@@ -203,7 +203,7 @@ final class RsyncService {
         var completed = 0
         var outputTail = ""
 
-        return try await shell.runStreaming("/usr/bin/rsync", args, timeout: syncTimeout) { chunk in
+        let result = try await shell.runStreaming("/usr/bin/rsync", args, timeout: syncTimeout) { chunk in
             lock.lock()
             defer { lock.unlock() }
 
@@ -224,6 +224,23 @@ final class RsyncService {
                 )
             }
         }
+
+        lock.lock()
+        let remainingLine = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !remainingLine.isEmpty, let currentFile = progressFileName(from: remainingLine) {
+            completed += 1
+            outputTail = appendTail(remainingLine, to: outputTail)
+            progress(
+                SyncProgressUpdate(
+                    currentFile: currentFile,
+                    completedCount: expectedCount > 0 ? min(completed, expectedCount) : completed,
+                    output: outputTail
+                )
+            )
+        }
+        lock.unlock()
+
+        return result
     }
 
     private func progressFileName(from line: String) -> String? {
