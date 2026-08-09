@@ -8,6 +8,7 @@ struct MenuBarView: View {
 
     @State private var health: ConnectionHealth = .unknown
     @State private var statusLine = "Not checked"
+    @State private var activityLine: String?
     @State private var isBusy = false
     @State private var remoteWatchTask: Task<Void, Never>?
     @State private var lastRemoteChangeSignature = ""
@@ -22,28 +23,26 @@ struct MenuBarView: View {
     private let remoteNotificationCooldownSeconds: TimeInterval = 600
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        Group {
             workspacePicker
-            Divider()
             statusSection
             Divider()
+            claudeLauncher
             syncSection
             Divider()
-            claudeSection
-            Divider()
             fileSection
+            claudeTools
             Divider()
             settingsSection
             Divider()
-            Button("Quit") {
+            Button("Quit Claude Remote Workspace") {
                 NSApplication.shared.terminate(nil)
             }
             .keyboardShortcut("q")
         }
-        .frame(width: 300)
         .task {
             await NotificationService.shared.configure()
-            await checkStatus()
+            await checkStatus(showResult: false)
             restartRemoteWatch()
         }
         .onReceive(NotificationCenter.default.publisher(for: .remoteChangeReviewRequested)) { _ in
@@ -58,20 +57,34 @@ struct MenuBarView: View {
     private var workspacePicker: some View {
         Menu {
             ForEach(configStore.config.workspaces) { workspace in
-                Button(workspace.name) {
+                Button {
                     configStore.select(workspace)
                     statusLine = "Not checked"
                     health = .unknown
+                    activityLine = nil
+                } label: {
+                    if workspace.id == configStore.currentWorkspace?.id {
+                        Label(workspace.name, systemImage: "checkmark")
+                    } else {
+                        Text(workspace.name)
+                    }
                 }
             }
         } label: {
-            Label(configStore.currentWorkspace?.name ?? "No Workspace", systemImage: "folder")
+            Label(configStore.currentWorkspace?.name ?? "No Workspace", systemImage: "folder.fill")
         }
     }
 
     private var statusSection: some View {
         Group {
-            Label(statusLine, systemImage: health.symbolName)
+            Label("Connection: \(isBusy ? "Working..." : statusLine)", systemImage: health.symbolName)
+                .disabled(true)
+
+            if let activityLine {
+                Label(activityLine, systemImage: "checkmark")
+                    .disabled(true)
+            }
+
             Button {
                 Task { await checkStatus() }
             } label: {
@@ -84,9 +97,9 @@ struct MenuBarView: View {
     private var syncSection: some View {
         Group {
             Button {
-                Task { await preview(.upload) }
+                Task { await execute(.download) }
             } label: {
-                Label("Preview Upload", systemImage: "arrow.up.doc")
+                Label("Download to Local", systemImage: "arrow.down.circle")
             }
             .disabled(isBusy)
 
@@ -97,60 +110,67 @@ struct MenuBarView: View {
             }
             .disabled(isBusy)
 
-            Button {
-                Task { await preview(.download) }
-            } label: {
-                Label("Preview Download", systemImage: "arrow.down.doc")
-            }
-            .disabled(isBusy)
-
-            Button {
-                Task { await execute(.download) }
-            } label: {
-                Label("Download to Local", systemImage: "arrow.down.circle")
-            }
-            .disabled(isBusy)
-
-            Button {
-                Task { await checkRemoteChanges(showNoChanges: true) }
-            } label: {
-                Label("Check Remote Changes", systemImage: "bell.badge")
-            }
-            .disabled(isBusy || configStore.currentWorkspace == nil)
-
-            Toggle(isOn: Binding(
-                get: { configStore.config.remoteWatchEnabled },
-                set: { enabled in
-                    configStore.setRemoteWatchEnabled(enabled)
-                    restartRemoteWatch()
+            Menu {
+                Button {
+                    Task { await preview(.download) }
+                } label: {
+                    Label("Preview Download", systemImage: "arrow.down.doc")
                 }
-            )) {
-                Label("Watch Remote Changes", systemImage: "bell")
+                .disabled(isBusy)
+
+                Button {
+                    Task { await preview(.upload) }
+                } label: {
+                    Label("Preview Upload", systemImage: "arrow.up.doc")
+                }
+                .disabled(isBusy)
+
+                Divider()
+
+                Button {
+                    Task { await checkRemoteChanges(showNoChanges: true) }
+                } label: {
+                    Label("Check Remote Changes", systemImage: "bell.badge")
+                }
+                .disabled(isBusy || configStore.currentWorkspace == nil)
+
+                Toggle(isOn: Binding(
+                    get: { configStore.config.remoteWatchEnabled },
+                    set: { enabled in
+                        configStore.setRemoteWatchEnabled(enabled)
+                        restartRemoteWatch()
+                    }
+                )) {
+                    Label("Watch Remote Changes", systemImage: "bell")
+                }
+            } label: {
+                Label("Sync Options", systemImage: "arrow.triangle.2.circlepath")
             }
         }
     }
 
-    private var claudeSection: some View {
-        Group {
-            Menu {
-                ForEach(configStore.config.workspaces) { workspace in
-                    Button(claudeSessionTitle(for: workspace)) {
-                        Task { await runClaude(workspace) }
+    private var claudeLauncher: some View {
+        Menu {
+            ForEach(configStore.config.workspaces) { workspace in
+                Button {
+                    Task { await runClaude(workspace) }
+                } label: {
+                    if workspace.id == configStore.currentWorkspace?.id {
+                        Label(claudeSessionTitle(for: workspace), systemImage: "checkmark")
+                    } else {
+                        Text(claudeSessionTitle(for: workspace))
                     }
-                    .disabled(isBusy)
                 }
-            } label: {
-                Label("Run Claude Code", systemImage: "terminal")
+                .disabled(isBusy)
             }
-            .disabled(isBusy || configStore.config.workspaces.isEmpty)
+        } label: {
+            Label("Run Claude Code", systemImage: "terminal")
+        }
+        .disabled(isBusy || configStore.config.workspaces.isEmpty)
+    }
 
-            Button {
-                Task { await runClaudeUpdate() }
-            } label: {
-                Label("Claude Update", systemImage: "arrow.triangle.2.circlepath")
-            }
-            .disabled(isBusy || configStore.currentWorkspace == nil)
-
+    private var claudeTools: some View {
+        Menu {
             Button {
                 Task { await commandAction("Claude Auth Status", action: { try await claudeService.authStatus(workspace: $0) }) }
             } label: {
@@ -165,22 +185,26 @@ struct MenuBarView: View {
             }
             .disabled(isBusy)
 
+            Divider()
+
             Button {
-                Task { await runTerminalAction("Open Remote Terminal", action: { try await sshService.openRemoteTerminal(workspace: $0) }) }
+                Task { await runClaudeUpdate() }
             } label: {
-                Label("Open Remote Terminal", systemImage: "rectangle.connected.to.line.below")
+                Label("Claude Update", systemImage: "arrow.triangle.2.circlepath")
             }
-            .disabled(isBusy)
+            .disabled(isBusy || configStore.currentWorkspace == nil)
+        } label: {
+            Label("Claude Tools", systemImage: "wrench.and.screwdriver")
         }
     }
 
     private var fileSection: some View {
-        Group {
+        Menu {
             Button {
                 guard let workspace = configStore.currentWorkspace else { return }
                 sshService.openLocalDirectory(workspace: workspace)
                 logStore.append(action: "Open Local Directory", workspace: workspace.name, result: "OK")
-                showMessage(title: "Open Local Directory Success", text: expandedPath(workspace.localPath))
+                activityLine = "Opened local folder"
             } label: {
                 Label("Open Local Directory", systemImage: "folder")
             }
@@ -192,6 +216,15 @@ struct MenuBarView: View {
                 Label("Open Remote Workspace", systemImage: "terminal")
             }
             .disabled(isBusy)
+
+            Button {
+                Task { await runTerminalAction("Open Remote Terminal", action: { try await sshService.openRemoteTerminal(workspace: $0) }) }
+            } label: {
+                Label("Open Remote Terminal", systemImage: "rectangle.connected.to.line.below")
+            }
+            .disabled(isBusy)
+
+            Divider()
 
             Button {
                 createLocalDirectory()
@@ -206,6 +239,8 @@ struct MenuBarView: View {
                 Label("Create Remote Directory", systemImage: "externaldrive.badge.plus")
             }
             .disabled(isBusy || configStore.currentWorkspace == nil)
+        } label: {
+            Label("Open & Folders", systemImage: "folder")
         }
     }
 
@@ -214,7 +249,7 @@ struct MenuBarView: View {
             Button {
                 showWindow(id: "workspace-settings")
             } label: {
-                Label("Workspace Management", systemImage: "slider.horizontal.3")
+                Label("Workspace Management", systemImage: "gearshape")
             }
 
             Button {
@@ -225,9 +260,10 @@ struct MenuBarView: View {
         }
     }
 
-    private func checkStatus() async {
+    private func checkStatus(showResult: Bool = true) async {
         guard let workspace = configStore.currentWorkspace else { return }
         isBusy = true
+        activityLine = nil
         statusLine = "Checking..."
         let status = await claudeService.check(workspace: workspace)
         health = status.health
@@ -238,11 +274,29 @@ struct MenuBarView: View {
             result: status.sshOK ? "Success" : "Failed",
             details: statusDetails(status)
         )
-        showMessage(
-            title: status.health == .healthy ? "Connection Ready" : "Connection Needs Attention",
-            text: statusDetails(status)
-        )
+        if showResult {
+            showMessage(
+                title: status.health == .healthy ? "Connection Ready" : "Connection Needs Attention",
+                text: connectionMessage(status, workspace: workspace)
+            )
+        }
         isBusy = false
+    }
+
+    private func connectionMessage(_ status: ClaudeStatus, workspace: Workspace) -> String {
+        if status.health == .healthy {
+            let exit = status.ukExitIP.trimmingCharacters(in: .whitespacesAndNewlines)
+            return exit.isEmpty
+                ? "\(workspace.name) is ready."
+                : "\(workspace.name) is ready. UK exit: \(exit)"
+        }
+
+        var issues: [String] = []
+        if !status.sshOK { issues.append("SSH is unavailable.") }
+        if status.sshOK, !status.remoteDirectoryExists { issues.append("The remote folder is missing.") }
+        if status.sshOK, !status.authOutput.contains(#""loggedIn": true"#) { issues.append("Claude is not signed in.") }
+        if status.sshOK, status.ukExitIP.isEmpty { issues.append("The UK exit could not be verified.") }
+        return issues.isEmpty ? "Open Logs for connection details." : issues.joined(separator: " ")
     }
 
     private func statusDetails(_ status: ClaudeStatus) -> String {
@@ -302,7 +356,7 @@ struct MenuBarView: View {
     private func execute(_ direction: SyncDirection) async {
         guard let workspace = configStore.currentWorkspace else { return }
         guard let selection = await selectSyncTarget(direction, workspace: workspace) else { return }
-        guard confirmSync(direction, selection: selection, workspace: workspace) else { return }
+        guard confirmSync(direction, selection: selection) else { return }
         isBusy = true
         do {
             let previewResult = try await rsyncService.preview(
@@ -431,10 +485,10 @@ struct MenuBarView: View {
             let result = try await action(workspace)
             let displayResult = commandResultLabel(title: title, result: result)
             logStore.append(action: title, workspace: workspace.name, result: displayResult, details: result.combinedOutput)
-            statusLine = result.combinedOutput.isEmpty ? "Done" : result.combinedOutput
+            activityLine = commandActivity(title: title, result: result)
             showMessage(
                 title: commandMessageTitle(title: title, result: result),
-                text: result.combinedOutput.isEmpty ? workspace.name : result.combinedOutput
+                text: commandMessageText(title: title, result: result, workspace: workspace)
             )
         } catch {
             logStore.append(action: title, workspace: workspace.name, result: "Failed", details: error.localizedDescription)
@@ -450,7 +504,7 @@ struct MenuBarView: View {
             let result = try await action(workspace)
             logStore.append(action: title, workspace: workspace.name, result: result.exitCode == 0 ? "OK" : "Failed", details: result.combinedOutput)
             if result.exitCode == 0 {
-                showMessage(title: "\(title) Success", text: title == "Run Claude Code" ? "cmux opened." : "Terminal opened.")
+                activityLine = title == "Run Claude Code" ? "Claude opened in cmux" : "Terminal opened"
             } else {
                 showMessage(title: "\(title) Failed", text: result.combinedOutput)
             }
@@ -472,7 +526,34 @@ struct MenuBarView: View {
         if title == "Claude Auth Status", result.combinedOutput.contains(#""loggedIn": false"#) {
             return "Claude Not Logged In"
         }
+        if title == "Claude Auth Status", result.exitCode == 0 {
+            return "Claude Account"
+        }
+        if title == "Check UK Exit", result.exitCode == 0 {
+            return "UK Exit Confirmed"
+        }
         return result.exitCode == 0 ? "\(title) Success" : "\(title) Failed"
+    }
+
+    private func commandMessageText(title: String, result: CommandResult, workspace: Workspace) -> String {
+        if title == "Claude Auth Status" {
+            return claudeAuthSummary(result.combinedOutput)
+        }
+        if title == "Check UK Exit" {
+            let exit = result.combinedOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+            return exit.isEmpty ? "The exit address is unavailable." : "Traffic exits through \(exit)."
+        }
+        return result.combinedOutput.isEmpty ? workspace.name : result.combinedOutput
+    }
+
+    private func commandActivity(title: String, result: CommandResult) -> String {
+        if title == "Claude Auth Status" {
+            return claudeAuthSummary(result.combinedOutput)
+        }
+        if title == "Check UK Exit", result.exitCode == 0 {
+            return "UK exit verified"
+        }
+        return result.exitCode == 0 ? "\(title) completed" : "\(title) failed"
     }
 
     private func runClaude(_ workspace: Workspace) async {
@@ -482,7 +563,7 @@ struct MenuBarView: View {
             let result = try await sshService.openClaude(workspace: workspace)
             logStore.append(action: "Run Claude Code", workspace: workspace.name, result: result.exitCode == 0 ? "OK" : "Failed", details: result.combinedOutput)
             if result.exitCode == 0 {
-                showMessage(title: "Run Claude Code Success", text: "cmux opened:\n\(claudeSessionTitle(for: workspace))")
+                activityLine = "Claude opened in cmux"
             } else {
                 showMessage(title: "Run Claude Code Failed", text: result.combinedOutput)
             }
@@ -502,7 +583,7 @@ struct MenuBarView: View {
             let result = try await sshService.openClaudeUpdate(workspace: workspace)
             logStore.append(action: "Claude Update", workspace: workspace.name, result: result.exitCode == 0 ? "OK" : "Failed", details: result.combinedOutput)
             if result.exitCode == 0 {
-                showMessage(title: "Claude Update Started", text: "Terminal opened. Watch the Docker build output there.")
+                activityLine = "Claude update opened in Terminal"
             } else {
                 showMessage(title: "Claude Update Failed", text: result.combinedOutput)
             }
@@ -517,14 +598,8 @@ struct MenuBarView: View {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Claude Update"
-        alert.informativeText = """
-        This will rebuild the remote Claude Code Docker image on:
-        \(workspace.sshHost)
-
-        Command:
-        sudo docker build --no-cache -t claude-code-uk:latest /srv/example-runtime/docker
-        """
-        alert.addButton(withTitle: "Start Update")
+        alert.informativeText = "Open Terminal and rebuild the Claude Code image on \(workspace.sshHost). Running sessions will not be restarted."
+        alert.addButton(withTitle: "Open Terminal")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
     }
@@ -548,7 +623,7 @@ struct MenuBarView: View {
                 withIntermediateDirectories: true
             )
             logStore.append(action: "Create Local Directory", workspace: workspace.name, result: "OK")
-            showMessage(title: "Create Local Directory Success", text: expandedPath(workspace.localPath))
+            activityLine = "Local folder is ready"
         } catch {
             logStore.append(action: "Create Local Directory", workspace: workspace.name, result: "Failed", details: error.localizedDescription)
             showMessage(title: "Create Local Directory Failed", text: error.localizedDescription)
@@ -569,10 +644,11 @@ struct MenuBarView: View {
                 timeout: 20
             )
             logStore.append(action: "Create Remote Directory", workspace: workspace.name, result: result.exitCode == 0 ? "OK" : "Failed", details: result.combinedOutput)
-            showMessage(
-                title: result.exitCode == 0 ? "Create Remote Directory Success" : "Create Remote Directory Failed",
-                text: result.combinedOutput.isEmpty ? workspace.remotePath : result.combinedOutput
-            )
+            if result.exitCode == 0 {
+                activityLine = "Remote folder is ready"
+            } else {
+                showMessage(title: "Create Remote Directory Failed", text: result.combinedOutput)
+            }
         } catch {
             logStore.append(action: "Create Remote Directory", workspace: workspace.name, result: "Failed", details: error.localizedDescription)
             showMessage(title: "Create Remote Directory Failed", text: error.localizedDescription)
@@ -621,7 +697,11 @@ struct MenuBarView: View {
                 if showNoChanges {
                     logStore.append(action: "Watch Remote Changes", workspace: selection.label, result: result.isSuccess ? "No changes" : "Failed", details: selection.details(result.output))
                     showWindow(id: "sync-preview")
-                    showMessage(title: result.isSuccess ? "No Remote Changes" : "Remote Check Failed", text: result.output.isEmpty ? selection.summary : result.output)
+                    if result.isSuccess {
+                        activityLine = "Local copy is up to date"
+                    } else {
+                        showMessage(title: "Remote Check Failed", text: result.output)
+                    }
                 }
             }
         } catch {
@@ -790,9 +870,9 @@ struct MenuBarView: View {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "Use Last \(direction.title) Target?"
-        alert.informativeText = selection.summary
-        alert.addButton(withTitle: "Use Last")
-        alert.addButton(withTitle: "Choose Other")
+        alert.informativeText = selection.compactSummary(for: direction)
+        alert.addButton(withTitle: direction.title)
+        alert.addButton(withTitle: "Choose Another...")
         alert.addButton(withTitle: "Cancel")
 
         switch alert.runModal() {
@@ -857,49 +937,35 @@ struct MenuBarView: View {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = title
-        if needsScrollableMessage(text) {
-            alert.informativeText = "The details are long. Review them in the scrollable box below, or open Logs later."
-            alert.accessoryView = scrollableMessageView(text)
-        } else {
-            alert.informativeText = text
-        }
+        let presentation = compactAlertText(text)
+        alert.informativeText = presentation.text
         alert.addButton(withTitle: "OK")
-        alert.runModal()
+        if presentation.hasMore {
+            alert.addButton(withTitle: "View Logs")
+        }
+        let response = alert.runModal()
+        if presentation.hasMore, response == .alertSecondButtonReturn {
+            showWindow(id: "logs")
+        }
     }
 
-    private func needsScrollableMessage(_ text: String) -> Bool {
-        text.count > 700 || text.filter { $0 == "\n" }.count > 10
-    }
+    private func compactAlertText(_ text: String) -> (text: String, hasMore: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return ("Open Logs for details.", false)
+        }
 
-    private func scrollableMessageView(_ text: String) -> NSView {
-        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 260))
-        scrollView.borderType = .bezelBorder
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = false
-        scrollView.autohidesScrollers = false
+        let lines = trimmed
+            .split(separator: "\n")
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard trimmed.count > 320 || lines.count > 4 else {
+            return (trimmed, false)
+        }
 
-        let textView = NSTextView(frame: scrollView.bounds)
-        textView.isEditable = false
-        textView.isSelectable = true
-        textView.drawsBackground = false
-        textView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        textView.textContainerInset = NSSize(width: 8, height: 8)
-        textView.textContainer?.widthTracksTextView = true
-        textView.autoresizingMask = [.width]
-        textView.string = text
-
-        scrollView.documentView = textView
-        return scrollView
-    }
-
-    private func syncSuccessMessage(_ selection: SyncSelection) -> String {
-        """
-        Sync completed.
-
-        \(selection.summary)
-
-        Detailed changes are available in Sync Preview and Logs.
-        """
+        let summary = lines.prefix(3).joined(separator: " ")
+        let shortened = summary.count > 260 ? String(summary.prefix(257)) + "..." : summary
+        return (shortened + "\n\nMore details are available in Logs.", true)
     }
 
     private func progressTotal(for result: SyncResult) -> Int {
@@ -949,29 +1015,13 @@ struct MenuBarView: View {
         openWindow(id: id)
     }
 
-    private func confirmSync(_ direction: SyncDirection, selection: SyncSelection, workspace: Workspace) -> Bool {
+    private func confirmSync(_ direction: SyncDirection, selection: SyncSelection) -> Bool {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        alert.messageText = "\(direction.title) Selected Folder?"
-        switch direction {
-        case .upload:
-            alert.informativeText = """
-            This will upload:
-            \(selection.localPath.withTrailingSlash)
-
-            To:
-            \(selection.remoteDisplayPath.withTrailingSlash)
-            """
-        case .download:
-            alert.informativeText = """
-            This will download:
-            \(selection.remoteDisplayPath.withTrailingSlash)
-
-            To:
-            \(selection.localPath.withTrailingSlash)
-            """
-        }
-        alert.addButton(withTitle: "Continue")
+        alert.messageText = "\(direction.title) This Folder?"
+        alert.informativeText = selection.compactSummary(for: direction) + "\n\nThe destination will mirror the source, including deletions."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: direction.title)
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
     }
@@ -993,6 +1043,15 @@ private struct SyncSelection {
         """
     }
 
+    func compactSummary(for direction: SyncDirection) -> String {
+        switch direction {
+        case .upload:
+            return "From: \(localPath.abbreviatedForAlert)\nTo: \(remoteDisplayPath.abbreviatedForAlert)"
+        case .download:
+            return "From: \(remoteDisplayPath.abbreviatedForAlert)\nTo: \(localPath.abbreviatedForAlert)"
+        }
+    }
+
     func details(_ output: String) -> String {
         [summary, output]
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -1007,5 +1066,10 @@ private extension String {
 
     func appendingPathComponent(_ component: String) -> String {
         (self as NSString).appendingPathComponent(component)
+    }
+
+    var abbreviatedForAlert: String {
+        guard count > 96 else { return self }
+        return String(prefix(38)) + "..." + String(suffix(52))
     }
 }

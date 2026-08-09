@@ -10,6 +10,7 @@ struct WorkspaceSettingsView: View {
     @State private var messageTitle = ""
     @State private var messageText = ""
     @State private var isShowingMessage = false
+    @State private var inlineStatus = ""
 
     private let sshService = SSHService()
 
@@ -17,7 +18,7 @@ struct WorkspaceSettingsView: View {
         NavigationSplitView {
             List(selection: $selectedID) {
                 ForEach(configStore.config.workspaces) { workspace in
-                    Text(workspace.name)
+                    Label(workspace.name, systemImage: "terminal")
                         .tag(workspace.id)
                 }
             }
@@ -41,43 +42,70 @@ struct WorkspaceSettingsView: View {
                 .padding(8)
             }
         } detail: {
-            Form {
-                TextField("Name", text: $draft.name)
-                TextField("SSH Host", text: $draft.sshHost)
-                TextField("Local Path", text: $draft.localPath)
-                TextField("Remote Path", text: $draft.remotePath)
-                TextField("Claude Command", text: $draft.claudeCommand)
-                TextField("cmux Workspace Name", text: $draft.cmuxWorkspaceName)
-                TextField("Remote Session ID", text: $draft.remoteSessionID)
+            VStack(spacing: 0) {
+                Form {
+                    Section("Connection") {
+                        TextField("Name", text: $draft.name)
+                        TextField("SSH Host", text: $draft.sshHost)
+                    }
 
-                VStack(alignment: .leading) {
-                    Text("Exclude Rules")
-                        .font(.headline)
-                    TextEditor(text: $excludeText)
-                        .font(.system(.body, design: .monospaced))
-                        .frame(minHeight: 140)
+                    Section("Folders") {
+                        TextField("Local Path", text: $draft.localPath)
+                        TextField("Remote Path", text: $draft.remotePath)
+                    }
+
+                    Section("Claude Code") {
+                        TextField("Command", text: $draft.claudeCommand)
+                        TextField("cmux Workspace", text: $draft.cmuxWorkspaceName)
+                        TextField("Remote Session ID", text: $draft.remoteSessionID)
+                    }
+
+                    Section("Exclude Rules") {
+                        TextEditor(text: $excludeText)
+                            .font(.system(.body, design: .monospaced))
+                            .frame(minHeight: 120)
+                    }
                 }
+                .formStyle(.grouped)
 
+                Divider()
                 HStack {
-                    Button("Save") {
+                    if !inlineStatus.isEmpty {
+                        Label(inlineStatus, systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer()
+
+                    Button {
                         save()
+                    } label: {
+                        Label("Save", systemImage: "checkmark")
                     }
                     .keyboardShortcut("s")
+                    .buttonStyle(.borderedProminent)
 
-                    Button("Test Connection") {
+                    Button {
                         Task { await testConnection() }
+                    } label: {
+                        Label("Test Connection", systemImage: "arrow.clockwise")
                     }
 
-                    Button("Create Local Directory") {
+                    Button {
                         createLocalDirectory()
+                    } label: {
+                        Label("Create Local Directory", systemImage: "folder.badge.plus")
                     }
 
-                    Button("Create Remote Directory") {
+                    Button {
                         Task { await createRemoteDirectory() }
+                    } label: {
+                        Label("Create Remote Directory", systemImage: "externaldrive.badge.plus")
                     }
                 }
+                .padding(12)
             }
-            .padding()
         }
         .onAppear {
             selectedID = configStore.currentWorkspace?.id
@@ -142,7 +170,7 @@ struct WorkspaceSettingsView: View {
         configStore.upsert(draft)
         selectedID = draft.id
         logStore.append(action: "Save Workspace", workspace: draft.name, result: "OK")
-        showMessage(title: "Workspace Saved", text: draft.name)
+        inlineStatus = "Saved"
     }
 
     private func deleteSelected() {
@@ -158,7 +186,7 @@ struct WorkspaceSettingsView: View {
         self.selectedID = configStore.currentWorkspace?.id
         loadSelection()
         logStore.append(action: "Delete Workspace", workspace: workspace.name, result: "OK")
-        showMessage(title: "Workspace Deleted", text: workspace.name)
+        inlineStatus = "Deleted \(workspace.name)"
     }
 
     private func createLocalDirectory() {
@@ -168,7 +196,7 @@ struct WorkspaceSettingsView: View {
                 withIntermediateDirectories: true
             )
             logStore.append(action: "Create Local Directory", workspace: draft.name, result: "OK")
-            showMessage(title: "Local Directory Created", text: expandedPath(draft.localPath))
+            inlineStatus = "Local folder is ready"
         } catch {
             logStore.append(action: "Create Local Directory", workspace: draft.name, result: "Failed", details: error.localizedDescription)
             showMessage(title: "Create Local Directory Failed", text: error.localizedDescription)
@@ -180,7 +208,8 @@ struct WorkspaceSettingsView: View {
             let result = try await sshService.checkConnectivity(workspace: draft)
             let ok = result.output == "ok"
             logStore.append(action: "Test Connection", workspace: draft.name, result: ok ? "OK" : "Failed", details: result.combinedOutput)
-            showMessage(title: ok ? "Connection OK" : "Connection Failed", text: result.combinedOutput.isEmpty ? draft.sshHost : result.combinedOutput)
+            inlineStatus = ok ? "Connection ready" : "Connection failed"
+            showMessage(title: ok ? "Connection Ready" : "Connection Failed", text: ok ? "\(draft.name) is reachable." : result.combinedOutput)
         } catch {
             logStore.append(action: "Test Connection", workspace: draft.name, result: "Failed", details: error.localizedDescription)
             showMessage(title: "Connection Failed", text: error.localizedDescription)
@@ -200,10 +229,11 @@ struct WorkspaceSettingsView: View {
                 timeout: 20
             )
             logStore.append(action: "Create Remote Directory", workspace: draft.name, result: result.exitCode == 0 ? "OK" : "Failed", details: result.combinedOutput)
-            showMessage(
-                title: result.exitCode == 0 ? "Remote Directory Created" : "Create Remote Directory Failed",
-                text: result.combinedOutput.isEmpty ? draft.remotePath : result.combinedOutput
-            )
+            if result.exitCode == 0 {
+                inlineStatus = "Remote folder is ready"
+            } else {
+                showMessage(title: "Create Remote Directory Failed", text: result.combinedOutput)
+            }
         } catch {
             logStore.append(action: "Create Remote Directory", workspace: draft.name, result: "Failed", details: error.localizedDescription)
             showMessage(title: "Create Remote Directory Failed", text: error.localizedDescription)
@@ -212,8 +242,14 @@ struct WorkspaceSettingsView: View {
 
     private func showMessage(title: String, text: String) {
         messageTitle = title
-        messageText = text
+        messageText = compactMessage(text)
         isShowingMessage = true
+    }
+
+    private func compactMessage(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > 280 else { return trimmed }
+        return String(trimmed.prefix(277)) + "...\n\nFull details are available in Logs."
     }
 
     private func uniqueWorkspaceName(_ baseName: String) -> String {

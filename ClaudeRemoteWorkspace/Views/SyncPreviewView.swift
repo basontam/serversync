@@ -7,168 +7,288 @@ struct SyncPreviewView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var isRunning = false
+    @State private var detailsExpanded = false
 
     private let rsyncService = RsyncService()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(spacing: 0) {
             if let progress = configStore.currentSyncProgress {
-                progressView(progress)
-                if !progress.isRunning, let result = configStore.lastSyncPreview {
-                    Divider()
-                    summary(result)
-                    output(result)
-                    controls(result)
-                } else {
-                    progressControls(progress)
-                }
+                progressContent(progress)
             } else if let result = configStore.lastSyncPreview {
-                header(result)
-                summary(result)
-                output(result)
-                controls(result)
+                resultContent(result)
             } else {
                 ContentUnavailableView("No Preview", systemImage: "doc.text.magnifyingglass")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+
+            Divider()
+            footer
         }
-        .padding()
+        .frame(minWidth: 720, minHeight: 520)
     }
 
-    private func progressView(_ progress: SyncProgress) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("\(progress.direction.title) Progress")
-                        .font(.title2)
-                    Text(progress.workspaceName)
-                        .foregroundStyle(.secondary)
+    private func progressContent(_ progress: SyncProgress) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                header(
+                    direction: progress.direction,
+                    workspaceName: progress.workspaceName,
+                    status: progress.statusText,
+                    symbol: progress.isSuccess == false ? "xmark.circle.fill" : "arrow.triangle.2.circlepath",
+                    statusColor: progress.isSuccess == false ? .red : .secondary
+                )
+
+                VStack(alignment: .leading, spacing: 10) {
+                    ProgressView(value: progress.fraction)
+                        .progressViewStyle(.linear)
+                        .tint(progress.isSuccess == false ? .red : .green)
+
+                    HStack {
+                        Text("\(progress.completedCount) of \(progress.totalCount) items")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(progress.percentText)
+                            .font(.headline)
+                            .foregroundStyle(progress.isSuccess == false ? .red : .green)
+                    }
+
+                    Label(progress.currentFile, systemImage: progress.isRunning ? "doc" : completionSymbol(progress))
+                        .font(.system(.body, design: progress.isRunning ? .monospaced : .default))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-                Spacer()
-                Text(progress.statusText)
-                    .font(.headline)
-                    .foregroundStyle(progress.isSuccess == false ? .red : .secondary)
-                Text(progress.percentText)
-                    .font(.system(.title3, design: .rounded).weight(.semibold))
-                    .foregroundStyle(progress.isSuccess == false ? .red : .green)
-            }
 
-            ProgressView(value: progress.fraction)
-                .progressViewStyle(.linear)
-                .tint(progress.isSuccess == false ? .red : .green)
-
-            HStack {
-                Text("\(progress.completedCount) / \(progress.totalCount) items")
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(progress.currentFile)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .font(.system(.body, design: .monospaced))
+                if !progress.isRunning, let result = configStore.lastSyncPreview {
+                    summary(result)
+                    changeList(result)
+                    technicalDetails(result)
+                }
             }
-
-            ScrollView {
-                Text(progress.outputTail.isEmpty ? "Waiting for file changes..." : progress.outputTail)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-            }
-            .frame(minHeight: 120, maxHeight: 180)
-            .border(Color.secondary.opacity(0.25))
+            .padding(24)
         }
     }
 
-    private func progressControls(_ progress: SyncProgress) -> some View {
-        HStack {
-            Button("Copy Log") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(progress.outputTail, forType: .string)
+    private func resultContent(_ result: SyncResult) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                header(
+                    direction: result.direction,
+                    workspaceName: result.workspaceName,
+                    status: resultStatus(result),
+                    symbol: result.isSuccess ? "checkmark.circle.fill" : "xmark.circle.fill",
+                    statusColor: result.isSuccess ? .green : .red
+                )
+                summary(result)
+                changeList(result)
+                technicalDetails(result)
+            }
+            .padding(24)
+        }
+    }
+
+    private func header(
+        direction: SyncDirection,
+        workspaceName: String,
+        status: String,
+        symbol: String,
+        statusColor: Color
+    ) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: direction == .download ? "arrow.down.circle.fill" : "arrow.up.circle.fill")
+                .font(.title)
+                .foregroundStyle(.tint)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(direction.title)
+                    .font(.title2.weight(.semibold))
+                Text(workspaceName)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
 
             Spacer()
 
-            Button("Close") {
-                dismiss()
-            }
-            .disabled(progress.isRunning && !progress.reachedEndOfItems)
-            .keyboardShortcut(.cancelAction)
-        }
-    }
-
-    private func header(_ result: SyncResult) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(result.direction.title)
-                .font(.title2)
-            Text(result.workspaceName)
-                .foregroundStyle(.secondary)
+            Label(status, systemImage: symbol)
+                .font(.headline)
+                .foregroundStyle(statusColor)
         }
     }
 
     private func summary(_ result: SyncResult) -> some View {
-        Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
-            GridRow {
-                Text("Added")
-                Text("\(result.addedCount)")
-                Text("Changed")
-                Text("\(result.changedCount)")
-                Text("Deleted")
-                Text("\(result.deletedCount)")
-            }
-            GridRow {
-                Text("Other")
-                Text("\(result.skippedCount)")
-            }
+        HStack(spacing: 28) {
+            metric("Added", count: result.addedCount, symbol: "plus")
+            metric("Changed", count: result.changedCount, symbol: "pencil")
+            metric("Deleted", count: result.deletedCount, symbol: "trash")
+            metric("Other", count: result.skippedCount, symbol: "ellipsis")
+            Spacer()
+
             if !result.sensitiveMatches.isEmpty {
-                GridRow {
-                    Text("Sensitive")
-                    Text(result.sensitiveMatches.joined(separator: ", "))
-                        .foregroundStyle(.yellow)
-                        .gridCellColumns(5)
+                Label("Review required", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func metric(_ title: String, count: Int, symbol: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(title, systemImage: symbol)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("\(count)")
+                .font(.title3.monospacedDigit().weight(.medium))
+        }
+        .frame(minWidth: 62, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func changeList(_ result: SyncResult) -> some View {
+        let lines = changeLines(result.output)
+        if lines.isEmpty {
+            ContentUnavailableView(
+                "Already Up to Date",
+                systemImage: "checkmark.circle",
+                description: Text("There are no files to synchronize.")
+            )
+            .frame(maxWidth: .infinity, minHeight: 160)
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Files")
+                    .font(.headline)
+                    .padding(.bottom, 6)
+
+                ForEach(Array(lines.prefix(10).enumerated()), id: \.offset) { _, line in
+                    HStack(spacing: 10) {
+                        Image(systemName: changeSymbol(line))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 16)
+                        Text(changePath(line))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        Spacer()
+                    }
+                    .padding(.vertical, 5)
+                }
+
+                if lines.count > 10 {
+                    Text("\(lines.count - 10) more in Technical Details")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 6)
                 }
             }
         }
     }
 
-    private func output(_ result: SyncResult) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(result.command)
-                .font(.system(.caption, design: .monospaced))
-                .textSelection(.enabled)
-                .foregroundStyle(.secondary)
-
-            ScrollView {
-                Text(result.output.isEmpty ? "No changes." : result.output)
-                    .font(.system(.body, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
+    private func technicalDetails(_ result: SyncResult) -> some View {
+        DisclosureGroup(isExpanded: $detailsExpanded) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(result.command)
+                    .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
+                    .foregroundStyle(.secondary)
+
+                ScrollView {
+                    Text(result.output.isEmpty ? "No changes." : result.output)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                }
+                .frame(minHeight: 100, maxHeight: 180)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
             }
-            .border(Color.secondary.opacity(0.25))
+            .padding(.top, 10)
+        } label: {
+            Label("Technical Details", systemImage: "terminal")
+                .font(.headline)
         }
     }
 
-    private func controls(_ result: SyncResult) -> some View {
+    private var footer: some View {
         HStack {
-            Button("Execute Sync") {
-                Task { await execute(result) }
-            }
-            .disabled(isRunning || !result.isSuccess || !result.sensitiveMatches.isEmpty)
-
-            Button("Copy Log") {
+            Button {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(result.output, forType: .string)
+                NSPasteboard.general.setString(currentLog, forType: .string)
+            } label: {
+                Label("Copy Log", systemImage: "doc.on.doc")
             }
+            .disabled(currentLog.isEmpty)
 
             Spacer()
 
-            if !result.sensitiveMatches.isEmpty {
-                Text("Sensitive files require manual review.")
-                    .foregroundStyle(.secondary)
+            if let result = configStore.lastSyncPreview,
+               configStore.currentSyncProgress?.isRunning != true {
+                Button {
+                    Task { await execute(result) }
+                } label: {
+                    Label("Execute Sync", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(
+                    isRunning
+                    || !result.isSuccess
+                    || !result.sensitiveMatches.isEmpty
+                    || progressTotal(for: result) == 0
+                )
+                .keyboardShortcut(.defaultAction)
             }
 
             Button("Close") {
                 dismiss()
             }
+            .disabled(configStore.currentSyncProgress?.isRunning == true)
             .keyboardShortcut(.cancelAction)
         }
+        .padding(12)
+    }
+
+    private var currentLog: String {
+        if let progress = configStore.currentSyncProgress, !progress.outputTail.isEmpty {
+            return progress.outputTail
+        }
+        return configStore.lastSyncPreview?.output ?? ""
+    }
+
+    private func resultStatus(_ result: SyncResult) -> String {
+        guard result.isSuccess else { return "Failed" }
+        return progressTotal(for: result) == 0 ? "Up to Date" : "Ready"
+    }
+
+    private func completionSymbol(_ progress: SyncProgress) -> String {
+        progress.isSuccess == false ? "xmark.circle.fill" : "checkmark.circle.fill"
+    }
+
+    private func changeLines(_ output: String) -> [String] {
+        output
+            .split(separator: "\n")
+            .map(String.init)
+            .filter { line in
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return false }
+                return !trimmed.hasPrefix("sending incremental file list")
+                    && !trimmed.hasPrefix("receiving incremental file list")
+                    && !trimmed.hasPrefix("sent ")
+                    && !trimmed.hasPrefix("total size is ")
+                    && !trimmed.hasPrefix("created directory ")
+            }
+    }
+
+    private func changePath(_ line: String) -> String {
+        if line.hasPrefix("*deleting ") {
+            return String(line.dropFirst("*deleting ".count))
+        }
+        guard let separator = line.firstIndex(of: " ") else { return line }
+        return String(line[line.index(after: separator)...])
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    private func changeSymbol(_ line: String) -> String {
+        if line.hasPrefix("*deleting ") { return "trash" }
+        if line.contains("+++++++++") { return "plus.circle" }
+        if line.hasPrefix(".d") { return "folder" }
+        return "doc"
     }
 
     private func execute(_ preview: SyncResult) async {

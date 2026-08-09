@@ -12,11 +12,9 @@ struct ClaudeRemoteWorkspaceApp: App {
                 .environmentObject(logStore)
         } label: {
             ZStack(alignment: .topTrailing) {
-                HStack(spacing: 4) {
-                    Image("MenuBarIcon")
-                        .renderingMode(.template)
-                    Text("CRW")
-                }
+                Image(systemName: "rectangle.2.swap")
+                    .font(.system(size: 15, weight: .medium))
+                    .symbolRenderingMode(.monochrome)
 
                 if configStore.remoteChangeBadgeCount > 0 {
                     Text(badgeText(configStore.remoteChangeBadgeCount))
@@ -25,9 +23,15 @@ struct ClaudeRemoteWorkspaceApp: App {
                         .padding(.horizontal, 4)
                         .frame(minWidth: 15, minHeight: 15)
                         .background(Capsule().fill(Color.red))
-                        .offset(x: 12, y: -8)
+                        .offset(x: 9, y: -7)
                 }
             }
+            .accessibilityLabel("Claude Remote Workspace")
+            .accessibilityValue(
+                configStore.remoteChangeBadgeCount > 0
+                    ? "\(configStore.remoteChangeBadgeCount) remote changes"
+                    : "No pending remote changes"
+            )
         }
         .menuBarExtraStyle(.menu)
 
@@ -35,11 +39,11 @@ struct ClaudeRemoteWorkspaceApp: App {
             WorkspaceSettingsView()
                 .environmentObject(configStore)
                 .environmentObject(logStore)
-                .frame(minWidth: 640, minHeight: 520)
+                .frame(minWidth: 880, minHeight: 600)
         }
-        .defaultSize(width: 720, height: 560)
+        .defaultSize(width: 900, height: 660)
 
-        Window("Sync Preview", id: "sync-preview") {
+        Window("File Sync", id: "sync-preview") {
             SyncPreviewView()
                 .environmentObject(configStore)
                 .environmentObject(logStore)
