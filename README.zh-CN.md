@@ -1,6 +1,6 @@
-# Claude Remote Workspace
+# ServerSync
 
-Claude Remote Workspace 是一个 macOS 菜单栏工具，用于管理本地项目目录、远程 SSH 工作区，以及远程环境中的 Claude Code。
+ServerSync 是一个 macOS 菜单栏工具，用于管理本地项目目录、远程 SSH 工作区，以及远程环境中的 Claude Code。
 
 ## 主要功能
 
@@ -29,7 +29,7 @@ Claude Remote Workspace 是一个 macOS 菜单栏工具，用于管理本地项�
 
 ## 同步机制
 
-CRW 使用 `rsync` 做日常同步：
+ServerSync 使用 `rsync` 做日常同步：
 
 ```bash
 rsync -az --delete --itemize-changes

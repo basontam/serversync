@@ -1,8 +1,8 @@
-# Claude Remote Workspace
+# ServerSync
 
 [中文文档](README.zh-CN.md)
 
-Native macOS menu bar utility for managing local projects, a remote SSH workspace, and Claude Code on the remote host.
+ServerSync is a native macOS menu bar utility for managing local projects, a remote SSH workspace, and Claude Code on the remote host.
 
 ## MVP
 

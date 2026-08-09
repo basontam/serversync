@@ -26,7 +26,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		0A0000010000000000000010 /* ClaudeRemoteWorkspace.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ClaudeRemoteWorkspace.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		0A0000010000000000000010 /* ServerSync.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ServerSync.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		0A0000010000000000000011 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
 		0A0000010000000000000012 /* Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workspace.swift; sourceTree = "<group>"; };
 		0A0000010000000000000013 /* AppConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppConfig.swift; sourceTree = "<group>"; };
@@ -116,7 +116,7 @@
 		0A0000010000000000000026 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				0A0000010000000000000010 /* ClaudeRemoteWorkspace.app */,
+				0A0000010000000000000010 /* ServerSync.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -137,8 +137,8 @@
 			dependencies = (
 			);
 			name = ClaudeRemoteWorkspace;
-			productName = ClaudeRemoteWorkspace;
-			productReference = 0A0000010000000000000010 /* ClaudeRemoteWorkspace.app */;
+			productName = ServerSync;
+			productReference = 0A0000010000000000000010 /* ServerSync.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -336,12 +336,12 @@
 				DEVELOPMENT_TEAM = "";
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "Claude Remote Workspace";
+				INFOPLIST_KEY_CFBundleDisplayName = ServerSync;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_LSUIElement = YES;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.example-user.ClaudeRemoteWorkspace";
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = ServerSync;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 			};
@@ -358,12 +358,12 @@
 				DEVELOPMENT_TEAM = "";
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "Claude Remote Workspace";
+				INFOPLIST_KEY_CFBundleDisplayName = ServerSync;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_LSUIElement = YES;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.example-user.ClaudeRemoteWorkspace";
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = ServerSync;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
 			};

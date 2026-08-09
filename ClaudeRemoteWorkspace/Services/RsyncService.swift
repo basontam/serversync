@@ -302,7 +302,7 @@ final class RsyncService {
         let output = """
         First download detected.
 
-        The local target folder is empty, so CRW will use a compressed archive stream for the initial download instead of rsync dry-run scanning.
+        The local target folder is empty, so ServerSync will use a compressed archive stream for the initial download instead of rsync dry-run scanning.
 
         Remote:
         \(workspace.sshHost):\(remotePath.withTrailingSlash)

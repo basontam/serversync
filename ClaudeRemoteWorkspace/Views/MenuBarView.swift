@@ -35,7 +35,7 @@ struct MenuBarView: View {
             Divider()
             settingsSection
             Divider()
-            Button("Quit Claude Remote Workspace") {
+            Button("Quit ServerSync") {
                 NSApplication.shared.terminate(nil)
             }
             .keyboardShortcut("q")
@@ -660,7 +660,7 @@ struct MenuBarView: View {
         guard let workspace = configStore.currentWorkspace else { return }
         guard let selection = rememberedSelection(.download, workspace: workspace) else {
             if showNoChanges {
-                showMessage(title: "No Saved Download Target", text: "Run Download to Local once and choose the remote/local folders. CRW will remember that pair for future checks.")
+                showMessage(title: "No Saved Download Target", text: "Run Download to Local once and choose the remote/local folders. ServerSync will remember that pair for future checks.")
             }
             return
         }

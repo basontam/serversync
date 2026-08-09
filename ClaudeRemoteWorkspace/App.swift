@@ -26,7 +26,7 @@ struct ClaudeRemoteWorkspaceApp: App {
                         .offset(x: 9, y: -7)
                 }
             }
-            .accessibilityLabel("Claude Remote Workspace")
+            .accessibilityLabel("ServerSync")
             .accessibilityValue(
                 configStore.remoteChangeBadgeCount > 0
                     ? "\(configStore.remoteChangeBadgeCount) remote changes"
