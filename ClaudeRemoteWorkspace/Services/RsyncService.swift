@@ -118,9 +118,9 @@ final class RsyncService {
                 atPath: local,
                 withIntermediateDirectories: true
             )
-            if isInitialDownload(localPath: localPath) {
+            if try isEmptyDownloadTarget(localPath: localPath) {
                 if dryRun {
-                    return initialDownloadPreview(
+                    return emptyTargetDownloadPreview(
                         direction: direction,
                         workspace: workspace,
                         localPath: localPath,
@@ -281,18 +281,21 @@ final class RsyncService {
         return value.range(of: "^\(escaped)$", options: .regularExpression) != nil
     }
 
-    private func isInitialDownload(localPath: String) -> Bool {
+    private func isEmptyDownloadTarget(localPath: String) throws -> Bool {
         let path = expandedPath(localPath)
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else {
-            return true
+            throw RsyncServiceError.localTargetIsNotDirectory(path)
         }
 
-        let contents = (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []
-        return contents.isEmpty
+        do {
+            return try FileManager.default.contentsOfDirectory(atPath: path).isEmpty
+        } catch {
+            throw RsyncServiceError.localTargetIsUnreadable(path, error.localizedDescription)
+        }
     }
 
-    private func initialDownloadPreview(
+    private func emptyTargetDownloadPreview(
         direction: SyncDirection,
         workspace: Workspace,
         localPath: String,
@@ -300,9 +303,9 @@ final class RsyncService {
         workspaceName: String
     ) -> SyncResult {
         let output = """
-        First download detected.
+        Empty local destination detected.
 
-        The local target folder is empty, so ServerSync will use a compressed archive stream for the initial download instead of rsync dry-run scanning.
+        ServerSync will use a compressed archive stream because the selected local target folder is empty.
 
         Remote:
         \(workspace.sshHost):\(remotePath.withTrailingSlash)
@@ -310,7 +313,7 @@ final class RsyncService {
         Local:
         \(expandedPath(localPath).withTrailingSlash)
 
-        Future downloads will use rsync and only transfer changed files.
+        Once the folder contains files, future downloads will use rsync and transfer only changes.
         """
 
         return SyncResult(
@@ -318,7 +321,7 @@ final class RsyncService {
             workspaceName: workspaceName,
             localPath: localPath,
             remotePath: remotePath,
-            command: "Initial download via remote tar archive",
+            command: "Empty-target download via remote tar archive",
             output: output,
             exitCode: 0,
             addedCount: 0,
@@ -372,7 +375,7 @@ final class RsyncService {
             )
         }
         let output = result.exitCode == 0
-            ? "Initial compressed download completed.\n\nFuture downloads will use rsync and only transfer changed files."
+            ? "Compressed download to the empty local target completed.\n\nFuture downloads will use rsync and only transfer changed files."
             : result.combinedOutput
 
         return SyncResult(
@@ -392,6 +395,19 @@ final class RsyncService {
     }
 }
 
+private enum RsyncServiceError: LocalizedError, Sendable {
+    case localTargetIsNotDirectory(String)
+    case localTargetIsUnreadable(String, String)
+
+    var errorDescription: String? {
+        switch self {
+        case .localTargetIsNotDirectory(let path):
+            return "The local sync target is not a directory: \(path)"
+        case .localTargetIsUnreadable(let path, let reason):
+            return "The local sync target cannot be read: \(path)\n\(reason)"
+        }
+    }
+}
 private extension String {
     var withTrailingSlash: String {
         hasSuffix("/") ? self : self + "/"

@@ -813,13 +813,16 @@ struct MenuBarView: View {
                 guard let remoteFolderName = chooseRemoteDirectory(directories, workspace: workspace) else {
                     return nil
                 }
-                guard let localParentURL = pickLocalFolder(
-                    title: "Select Local Destination Folder",
+                guard let selectedLocalURL = pickLocalFolder(
+                    title: "Select Local Destination or Existing Project Folder",
                     initialDirectory: URL(fileURLWithPath: expandedPath(workspace.localPath))
                 ) else {
                     return nil
                 }
-                let localURL = localParentURL.appendingPathComponent(remoteFolderName, isDirectory: true)
+                let localURL = downloadDestinationURL(
+                    selectedURL: selectedLocalURL,
+                    remoteFolderName: remoteFolderName
+                )
                 let remotePath = workspace.remotePath.appendingPathComponent(remoteFolderName)
                 let selection = SyncSelection(
                     label: "\(workspace.name)/\(remoteFolderName)",
@@ -851,13 +854,50 @@ struct MenuBarView: View {
     }
 
     private func rememberedSelection(_ direction: SyncDirection, workspace: Workspace) -> SyncSelection? {
-        guard let bookmark = configStore.bookmark(for: direction, workspace: workspace) else { return nil }
+        guard var bookmark = configStore.bookmark(for: direction, workspace: workspace) else { return nil }
+        if direction == .download {
+            let repaired = repairedDownloadBookmark(bookmark)
+            if repaired != bookmark {
+                configStore.remember(repaired, direction: direction)
+                bookmark = repaired
+            }
+        }
         return SyncSelection(
             label: bookmark.label,
             localPath: bookmark.localPath,
             remotePath: bookmark.remotePath,
             remoteDisplayPath: bookmark.remoteDisplayPath
         )
+    }
+
+    private func downloadDestinationURL(selectedURL: URL, remoteFolderName: String) -> URL {
+        let selected = selectedURL.standardizedFileURL
+        if selected.lastPathComponent == remoteFolderName {
+            return selected
+        }
+        return selected.appendingPathComponent(remoteFolderName, isDirectory: true)
+    }
+
+    private func repairedDownloadBookmark(_ bookmark: SyncBookmark) -> SyncBookmark {
+        let remoteFolderName = (bookmark.remotePath as NSString).lastPathComponent
+        let localURL = URL(fileURLWithPath: expandedPath(bookmark.localPath)).standardizedFileURL
+        let parentURL = localURL.deletingLastPathComponent()
+
+        guard !remoteFolderName.isEmpty,
+              localURL.lastPathComponent == remoteFolderName,
+              parentURL.lastPathComponent == remoteFolderName else {
+            return bookmark
+        }
+
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: parentURL.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            return bookmark
+        }
+
+        var repaired = bookmark
+        repaired.localPath = parentURL.path
+        return repaired
     }
 
     private enum RememberedSelectionChoice {
