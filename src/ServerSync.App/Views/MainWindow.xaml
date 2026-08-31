@@ -1,0 +1,579 @@
+<Window x:Class="ServerSync.App.Views.MainWindow"
+        Icon="/Resources/app.ico"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:ServerSync.App.ViewModels"
+        xmlns:sys="clr-namespace:System;assembly=System.Runtime"
+        xmlns:models="clr-namespace:ServerSync.Core.Models;assembly=ServerSync.Core"
+        Title="ServerSync" Height="720" Width="1150"
+        MinHeight="560" MinWidth="900"
+        Background="{StaticResource BgTertiary}"
+        FontFamily="Segoe UI, Microsoft YaHei UI">
+
+  <Window.Resources>
+    <sys:Double x:Key="RowHeight">28</sys:Double>
+  </Window.Resources>
+
+  <Grid>
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="196" />
+      <ColumnDefinition Width="*" />
+    </Grid.ColumnDefinitions>
+
+    <!-- ===== 左侧导航 ===== -->
+    <Border Grid.Column="0" Background="{StaticResource BgSecondary}"
+            BorderBrush="{StaticResource BorderSoft}" BorderThickness="0,0,1,0">
+      <DockPanel>
+
+        <!-- 标题与环境状态 -->
+        <StackPanel DockPanel.Dock="Top" Margin="16,18,16,12">
+          <TextBlock Text="ServerSync" FontSize="15" FontWeight="Medium" />
+          <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+            <Ellipse Width="7" Height="7" VerticalAlignment="Center"
+                     Fill="{Binding HasBlockers,
+                            Converter={StaticResource BoolToStatusBrush}}" />
+            <TextBlock Text="{Binding EnvironmentSummary}" Margin="6,0,0,0"
+                       FontSize="12" Foreground="{StaticResource TextMuted}" />
+          </StackPanel>
+        </StackPanel>
+
+        <!-- 页面切换 -->
+        <StackPanel DockPanel.Dock="Top" Margin="8,4">
+          <RadioButton x:Name="NavSync" Content="同步" IsChecked="True"
+                       Style="{StaticResource NavItemStyle}" />
+          <RadioButton x:Name="NavWorkspaces" Content="工作区"
+                       Style="{StaticResource NavItemStyle}" />
+          <RadioButton x:Name="NavHistory" Content="历史"
+                       Style="{StaticResource NavItemStyle}" />
+          <RadioButton x:Name="NavSettings" Content="设置"
+                       Style="{StaticResource NavItemStyle}" />
+          <RadioButton x:Name="NavAbout" Content="关于"
+                       Style="{StaticResource NavItemStyle}" />
+        </StackPanel>
+
+        <!-- 待处理事项 -->
+        <Border DockPanel.Dock="Bottom" Margin="12" Padding="10,8"
+                Background="#FAEEDA" CornerRadius="6"
+                Visibility="{Binding HasBlockers,
+                             Converter={StaticResource BoolToVisibility}}">
+          <StackPanel>
+            <TextBlock Text="待处理" FontWeight="Medium" FontSize="12" Foreground="#854F0B" />
+            <ItemsControl ItemsSource="{Binding Blockers}" Margin="0,4,0,0">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <TextBlock Text="{Binding}" FontSize="11" Foreground="#854F0B"
+                             TextWrapping="Wrap" Margin="0,1" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Border>
+
+        <!-- 工作区选择 -->
+        <StackPanel DockPanel.Dock="Bottom" Margin="12,8">
+          <TextBlock Text="当前工作区" FontSize="11"
+                     Foreground="{StaticResource TextMuted}" Margin="0,0,0,4" />
+          <ComboBox ItemsSource="{Binding Workspaces}"
+                    SelectedItem="{Binding SelectedWorkspace}"
+                    DisplayMemberPath="Name" />
+        </StackPanel>
+
+        <Grid />
+      </DockPanel>
+    </Border>
+
+    <!-- ===== 右侧内容 ===== -->
+    <Grid Grid.Column="1">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="*" />
+        <RowDefinition Height="Auto" />
+      </Grid.RowDefinitions>
+
+      <!-- 同步页 -->
+      <Grid Grid.Row="0" Margin="20,18,20,12"
+            Visibility="{Binding IsChecked, ElementName=NavSync,
+                         Converter={StaticResource BoolToVisibility}}">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- 方向条 -->
+        <Border Grid.Row="0" Background="{StaticResource BgPrimary}"
+                BorderBrush="{StaticResource BorderSoft}" BorderThickness="1"
+                CornerRadius="8" Padding="14,12">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0">
+              <TextBlock Text="本地" FontSize="11" Foreground="{StaticResource TextMuted}" />
+              <TextBlock Text="{Binding SelectedWorkspace.LocalPath}"
+                         FontFamily="Consolas, Microsoft YaHei UI" FontSize="12"
+                         TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Margin="16,0" VerticalAlignment="Center">
+              <TextBlock Text="⇄" FontSize="18" HorizontalAlignment="Center"
+                         Foreground="{StaticResource AccentPush}" />
+              <TextBlock Text="{Binding CurrentMode}" FontSize="11"
+                         HorizontalAlignment="Center"
+                         Foreground="{StaticResource TextMuted}" />
+            </StackPanel>
+
+            <StackPanel Grid.Column="2">
+              <TextBlock Text="远端" FontSize="11" Foreground="{StaticResource TextMuted}" />
+              <TextBlock FontFamily="Consolas, Microsoft YaHei UI" FontSize="12"
+                         TextTrimming="CharacterEllipsis" Margin="0,2,0,0">
+                <Run Text="{Binding SelectedWorkspace.SshHost}" />
+                <Run Text=":" />
+                <Run Text="{Binding SelectedWorkspace.RemotePath}" />
+              </TextBlock>
+            </StackPanel>
+
+            <ComboBox Grid.Column="3" Width="92" VerticalAlignment="Center"
+                      SelectedItem="{Binding CurrentMode}"
+                      ItemsSource="{Binding Source={StaticResource WorkModeValues}}" />
+          </Grid>
+        </Border>
+
+        <!-- 模式说明 -->
+        <StackPanel Grid.Row="1" Margin="2,10,2,0">
+          <TextBlock Text="{Binding ModeDescription}" FontSize="12" />
+          <TextBlock Text="{Binding ProtectionHint}" FontSize="11"
+                     Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+
+        <!-- 安全告警条 -->
+        <Border Grid.Row="2" Margin="0,12,0,0" Padding="12,10"
+                Background="#FCEBEB" CornerRadius="6"
+                Visibility="{Binding ActiveHalt,
+                             Converter={StaticResource NullToVisibility}}">
+          <StackPanel>
+            <TextBlock FontWeight="Medium" Foreground="#A32D2D"
+                       Text="{Binding HaltDiagnosis.Title}" />
+            <TextBlock FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap"
+                       Text="{Binding HaltDiagnosis.Explanation}" />
+            <TextBlock FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap"
+                       Foreground="{StaticResource TextMuted}"
+                       Text="{Binding HaltDiagnosis.Caveat}" />
+            <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+              <Button Content="确认继续" Margin="0,0,6,0"
+                      Command="{Binding ResolveHaltCommand}"
+                      CommandParameter="{x:Static vm:HaltResolutions.Confirm}" />
+              <Button Content="撤销删除" Margin="0,0,6,0"
+                      Command="{Binding ResolveHaltCommand}"
+                      CommandParameter="{x:Static vm:HaltResolutions.Undo}" />
+              <Button Content="重建会话"
+                      Command="{Binding ResolveHaltCommand}"
+                      CommandParameter="{x:Static vm:HaltResolutions.Recreate}" />
+            </StackPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- 统计与操作 -->
+        <Grid Grid.Row="3" Margin="0,14,0,10">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+
+          <TextBlock Grid.Column="0" VerticalAlignment="Center"
+                     Text="{Binding PlanSummary}" FontSize="13" />
+
+          <StackPanel Grid.Column="1" Orientation="Horizontal">
+            <Button Content="首包下载" Margin="0,0,6,0"
+                    Command="{Binding BootstrapCommand}" />
+            <Button Content="扫描差异" Margin="0,0,6,0"
+                    Command="{Binding ScanCommand}" />
+            <Button Content="执行" Command="{Binding ExecuteCommand}"
+                    Background="{StaticResource BgSecondary}" />
+          </StackPanel>
+        </Grid>
+
+        <!-- 冲突 + 差异列表 -->
+        <Grid Grid.Row="4">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+          </Grid.RowDefinitions>
+
+          <!-- 冲突裁决 -->
+          <Border Grid.Row="0" Padding="12,10" Margin="0,0,0,10"
+                  Background="#FAEEDA" CornerRadius="6"
+                  Visibility="{Binding Conflicts.Count,
+                               Converter={StaticResource CountToVisibility}}">
+            <StackPanel>
+              <StackPanel Orientation="Horizontal">
+                <TextBlock FontWeight="Medium" Foreground="#854F0B">
+                  <Run Text="需裁决的冲突：" /><Run Text="{Binding UnresolvedConflictCount}" />
+                </TextBlock>
+                <Button Content="全部保留本地" Margin="12,0,4,0" Padding="6,2" FontSize="11"
+                        Command="{Binding ResolveAllConflictsCommand}"
+                        CommandParameter="{x:Static vm:ConflictChoices.KeepLocal}" />
+                <Button Content="全部保留远端" Padding="6,2" FontSize="11"
+                        Command="{Binding ResolveAllConflictsCommand}"
+                        CommandParameter="{x:Static vm:ConflictChoices.KeepRemote}" />
+              </StackPanel>
+
+              <ItemsControl ItemsSource="{Binding Conflicts}" Margin="0,8,0,0"
+                            MaxHeight="150">
+                <ItemsControl.Template>
+                  <ControlTemplate TargetType="ItemsControl">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                      <ItemsPresenter />
+                    </ScrollViewer>
+                  </ControlTemplate>
+                </ItemsControl.Template>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Grid Margin="0,3">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                      </Grid.ColumnDefinitions>
+                      <StackPanel Grid.Column="0">
+                        <TextBlock Text="{Binding Path}" FontSize="12"
+                                   FontFamily="Consolas, Microsoft YaHei UI"
+                                   TextTrimming="CharacterEllipsis" />
+                        <TextBlock FontSize="11" Foreground="{StaticResource TextMuted}">
+                          <Run Text="{Binding KindText}" />
+                          <Run Text="　本地 " /><Run Text="{Binding LocalInfo}" />
+                          <Run Text="　远端 " /><Run Text="{Binding RemoteInfo}" />
+                        </TextBlock>
+                      </StackPanel>
+                      <ComboBox Grid.Column="1" Width="110" FontSize="11"
+                                VerticalAlignment="Center"
+                                SelectedItem="{Binding Resolution}"
+                                ItemsSource="{Binding Source={StaticResource ResolutionValues}}" />
+                    </Grid>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+          </Border>
+
+          <!-- 差异列表（虚拟化） -->
+          <Border Grid.Row="1" Background="{StaticResource BgPrimary}"
+                  BorderBrush="{StaticResource BorderSoft}" BorderThickness="1"
+                  CornerRadius="8">
+            <ListView ItemsSource="{Binding Changes}"
+                      BorderThickness="0" Background="Transparent"
+                      ScrollViewer.IsDeferredScrollingEnabled="True"
+                      VirtualizingPanel.IsVirtualizing="True"
+                      VirtualizingPanel.VirtualizationMode="Recycling">
+              <ListView.View>
+                <GridView>
+                  <GridViewColumn Width="34">
+                    <GridViewColumn.CellTemplate>
+                      <DataTemplate>
+                        <CheckBox IsChecked="{Binding IsSelected}" />
+                      </DataTemplate>
+                    </GridViewColumn.CellTemplate>
+                  </GridViewColumn>
+                  <GridViewColumn Header="" Width="28">
+                    <GridViewColumn.CellTemplate>
+                      <DataTemplate>
+                        <TextBlock Text="{Binding KindGlyph}" FontWeight="Medium"
+                                   Foreground="{Binding KindColor}" />
+                      </DataTemplate>
+                    </GridViewColumn.CellTemplate>
+                  </GridViewColumn>
+                  <GridViewColumn Header="" Width="28"
+                                  DisplayMemberBinding="{Binding DirectionGlyph}" />
+                  <GridViewColumn Header="路径" Width="440">
+                    <GridViewColumn.CellTemplate>
+                      <DataTemplate>
+                        <StackPanel>
+                          <TextBlock Text="{Binding Path}" FontSize="12"
+                                     FontFamily="Consolas, Microsoft YaHei UI" />
+                          <TextBlock Text="{Binding Note}" FontSize="10"
+                                     Foreground="#BA7517"
+                                     Visibility="{Binding HasNote,
+                                                  Converter={StaticResource BoolToVisibility}}" />
+                        </StackPanel>
+                      </DataTemplate>
+                    </GridViewColumn.CellTemplate>
+                  </GridViewColumn>
+                  <GridViewColumn Header="大小" Width="90"
+                                  DisplayMemberBinding="{Binding SizeText}" />
+                  <GridViewColumn Header="修改时间" Width="120"
+                                  DisplayMemberBinding="{Binding MtimeText}" />
+                </GridView>
+              </ListView.View>
+            </ListView>
+          </Border>
+
+          <!-- 危险删除确认 -->
+          <Border Grid.Row="2" Margin="0,10,0,0" Padding="12,10"
+                  Background="#FCEBEB" CornerRadius="6"
+                  Visibility="{Binding NeedsDeleteConfirmation,
+                               Converter={StaticResource BoolToVisibility}}">
+            <StackPanel>
+              <TextBlock FontWeight="Medium" Foreground="#A32D2D"
+                         Text="此操作将删除较多文件，需要确认" />
+              <TextBlock FontSize="12" Margin="0,4,0,6" TextWrapping="Wrap">
+                <Run Text="请输入目标目录名 " />
+                <Run Text="{Binding DeleteConfirmationToken}" FontWeight="Medium" />
+                <Run Text=" 以启用执行按钮。" />
+              </TextBlock>
+              <TextBox Width="240" HorizontalAlignment="Left"
+                       Text="{Binding TypedConfirmation, UpdateSourceTrigger=PropertyChanged}" />
+            </StackPanel>
+          </Border>
+        </Grid>
+      </Grid>
+
+      <!-- 工作区页 -->
+      <ScrollViewer Grid.Row="0" Margin="20,18"
+                    Visibility="{Binding IsChecked, ElementName=NavWorkspaces,
+                                 Converter={StaticResource BoolToVisibility}}">
+        <StackPanel>
+          <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+            <TextBlock Text="工作区" FontSize="15" FontWeight="Medium"
+                       VerticalAlignment="Center" />
+            <Button Content="从 ssh config 导入" Margin="14,0,0,0"
+                    Command="{Binding ImportSshHostsCommand}" />
+          </StackPanel>
+
+          <ItemsControl ItemsSource="{Binding Workspaces}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Border Background="{StaticResource BgPrimary}"
+                        BorderBrush="{StaticResource BorderSoft}" BorderThickness="1"
+                        CornerRadius="8" Padding="14,12" Margin="0,0,0,8">
+                  <StackPanel>
+                    <TextBlock Text="{Binding Name}" FontWeight="Medium" />
+                    <TextBlock FontSize="12" Foreground="{StaticResource TextMuted}"
+                               Margin="0,4,0,0"
+                               FontFamily="Consolas, Microsoft YaHei UI">
+                      <Run Text="{Binding LocalPath}" />
+                      <Run Text="  ⇄  " />
+                      <Run Text="{Binding SshHost}" /><Run Text=":" />
+                      <Run Text="{Binding RemotePath}" />
+                    </TextBlock>
+                    <TextBlock FontSize="11" Foreground="{StaticResource TextMuted}"
+                               Margin="0,4,0,0">
+                      <Run Text="模式 " /><Run Text="{Binding Options.WorkMode}" />
+                      <Run Text="　tmux 会话 " /><Run Text="{Binding RemoteSessionId}" />
+                    </TextBlock>
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- 历史页 -->
+      <Grid Grid.Row="0" Margin="20,18"
+            Visibility="{Binding IsChecked, ElementName=NavHistory,
+                         Converter={StaticResource BoolToVisibility}}">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <TextBlock Grid.Row="0" Text="会话状态" FontSize="15" FontWeight="Medium"
+                   Margin="0,0,0,12" />
+        <Border Grid.Row="1" Background="{StaticResource BgPrimary}"
+                BorderBrush="{StaticResource BorderSoft}" BorderThickness="1"
+                CornerRadius="8" Padding="4">
+          <ListView ItemsSource="{Binding SessionStatuses}" BorderThickness="0"
+                    Background="Transparent">
+            <ListView.View>
+              <GridView>
+                <GridViewColumn Header="会话" Width="200"
+                                DisplayMemberBinding="{Binding SessionName}" />
+                <GridViewColumn Header="状态" Width="130"
+                                DisplayMemberBinding="{Binding Status}" />
+                <GridViewColumn Header="周期" Width="70"
+                                DisplayMemberBinding="{Binding CycleCount}" />
+                <GridViewColumn Header="本地文件" Width="90"
+                                DisplayMemberBinding="{Binding AlphaFiles}" />
+                <GridViewColumn Header="远端文件" Width="90"
+                                DisplayMemberBinding="{Binding BetaFiles}" />
+                <GridViewColumn Header="冲突" Width="60"
+                                DisplayMemberBinding="{Binding ConflictCount}" />
+                <GridViewColumn Header="问题" Width="60"
+                                DisplayMemberBinding="{Binding ProblemCount}" />
+              </GridView>
+            </ListView.View>
+          </ListView>
+        </Border>
+      </Grid>
+
+      <!-- 设置页 -->
+      <ScrollViewer Grid.Row="0" Margin="20,18"
+                    Visibility="{Binding IsChecked, ElementName=NavSettings,
+                                 Converter={StaticResource BoolToVisibility}}">
+        <StackPanel>
+          <TextBlock Text="设置" FontSize="15" FontWeight="Medium" Margin="0,0,0,12" />
+          <Border Background="{StaticResource BgPrimary}"
+                  BorderBrush="{StaticResource BorderSoft}" BorderThickness="1"
+                  CornerRadius="8" Padding="14,12">
+            <StackPanel>
+              <TextBlock Text="工具链" FontWeight="Medium" Margin="0,0,0,8" />
+              <TextBlock FontSize="12" FontFamily="Consolas, Microsoft YaHei UI">
+                <Run Text="Mutagen  " /><Run Text="{Binding MutagenPath}" />
+              </TextBlock>
+              <TextBlock FontSize="12" FontFamily="Consolas, Microsoft YaHei UI" Margin="0,3,0,0">
+                <Run Text="ttmux    " /><Run Text="{Binding TtmuxPath}" />
+              </TextBlock>
+              <TextBlock FontSize="12" FontFamily="Consolas, Microsoft YaHei UI" Margin="0,3,0,0">
+                <Run Text="ssh      " /><Run Text="{Binding SshEnv.SshPath}" />
+              </TextBlock>
+              <TextBlock FontSize="12" Margin="0,8,0,0"
+                         Foreground="{StaticResource TextMuted}">
+                <Run Text="ssh-agent  " /><Run Text="{Binding SshEnv.AgentAdvice}" />
+              </TextBlock>
+            </StackPanel>
+          </Border>
+
+          <!-- 工作区选项（绑定 SelectedWorkspace.Options，保存按钮持久化） -->
+          <Border Background="{StaticResource BgPrimary}"
+                  BorderBrush="{StaticResource BorderSoft}" BorderThickness="1"
+                  CornerRadius="8" Padding="14,12" Margin="0,12,0,0">
+            <StackPanel DataContext="{Binding Settings}">
+              <TextBlock Text="同步选项（当前工作区）" FontWeight="Medium" Margin="0,0,0,10" />
+
+              <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="150" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="首包格式" VerticalAlignment="Center" />
+                <ComboBox Grid.Column="1"
+                          SelectedItem="{Binding FirstSyncFormat, Mode=TwoWay}"
+                          ItemsSource="{StaticResource ArchiveFormatValues}" />
+              </Grid>
+
+              <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="150" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="删除保护阈值（个）" VerticalAlignment="Center" />
+                <TextBox Grid.Column="1" Text="{Binding DeleteGuardThreshold, Mode=TwoWay}" />
+              </Grid>
+
+              <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="150" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="删除保护比例（%）" VerticalAlignment="Center" />
+                <TextBox Grid.Column="1"
+                         Text="{Binding DeleteGuardRatio, Mode=TwoWay,
+                                 Converter={StaticResource RatioToPercent}}" />
+              </Grid>
+
+              <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="150" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="回收站保留（天）" VerticalAlignment="Center" />
+                <TextBox Grid.Column="1" Text="{Binding TrashRetentionDays, Mode=TwoWay}" />
+              </Grid>
+
+              <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="150" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="基线快照间隔（分钟）" VerticalAlignment="Center"
+                           ToolTip="实时模式的回滚依据。间隔越小保护越强，扫描开销越大。" />
+                <TextBox Grid.Column="1"
+                         Text="{Binding ActivitySnapshotIntervalMinutes, Mode=TwoWay}" />
+              </Grid>
+
+              <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="150" />
+                  <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="状态轮询间隔（秒）" VerticalAlignment="Center" />
+                <TextBox Grid.Column="1" Text="{Binding PollIntervalSeconds, Mode=TwoWay}" />
+              </Grid>
+
+              <CheckBox Margin="0,4,0,4"
+                        IsChecked="{Binding UseTrash, Mode=TwoWay}"
+                        Content="删除进回收站（关闭则直接删除，不推荐）" />
+              <CheckBox Margin="0,4,0,8"
+                        IsChecked="{Binding ConvertLineEndings, Mode=TwoWay}"
+                        Content="文本行尾自动转换（CRLF/LF）—— 修跨端 &quot;内容相同但冲突&quot; 问题" />
+
+              <Button Content="保存设置" Command="{Binding DataContext.SaveSettingsCommand,
+                      RelativeSource={RelativeSource AncestorType=Window}}"
+                      HorizontalAlignment="Right" Margin="0,8,0,0" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- 关于页 -->
+      <ScrollViewer Grid.Row="0" Margin="20,18"
+                    Visibility="{Binding IsChecked, ElementName=NavAbout,
+                                 Converter={StaticResource BoolToVisibility}}">
+        <StackPanel>
+          <TextBlock Text="关于" FontSize="15" FontWeight="Medium" Margin="0,0,0,12" />
+          <Border Background="{StaticResource BgPrimary}"
+                  BorderBrush="{StaticResource BorderSoft}" BorderThickness="1"
+                  CornerRadius="8" Padding="14,12">
+            <StackPanel>
+              <TextBlock Text="ServerSync for Windows" FontWeight="Medium" />
+              <TextBlock FontSize="12" Margin="0,4,0,12"
+                         Foreground="{StaticResource TextMuted}"
+                         Text="本地与远程开发机的双向同步工具" />
+
+              <TextBlock Text="第三方组件" FontWeight="Medium" Margin="0,0,0,6" />
+              <TextBlock FontSize="12" TextWrapping="Wrap" LineHeight="20">
+                <Run Text="Mutagen — MIT License, Copyright (c) 2016-present Docker, Inc." /><LineBreak />
+                <Run Text="SSH.NET — MIT License" /><LineBreak />
+                <Run Text="CommunityToolkit.Mvvm — MIT License" /><LineBreak />
+                <Run Text="Hardcodet.NotifyIcon.Wpf — MIT License" />
+              </TextBlock>
+
+              <TextBlock FontSize="11" Margin="0,12,0,0" TextWrapping="Wrap"
+                         Foreground="{StaticResource TextMuted}"
+                         Text="本工具不分发 rsync。若使用自备的 rsync，其许可受 GPLv3 约束，与本工具无关。" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- ===== 底部状态栏 ===== -->
+      <Border Grid.Row="1" Background="{StaticResource BgSecondary}"
+              BorderBrush="{StaticResource BorderSoft}" BorderThickness="0,1,0,0"
+              Padding="16,8">
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+          <TextBlock Grid.Column="0" Text="{Binding StatusMessage}" FontSize="12"
+                     VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          <StackPanel Grid.Column="1" Orientation="Horizontal">
+            <ProgressBar Width="150" Height="4" VerticalAlignment="Center"
+                         Value="{Binding ProgressValue}" Maximum="100"
+                         IsIndeterminate="{Binding IsProgressIndeterminate}"
+                         Visibility="{Binding IsBusy,
+                                      Converter={StaticResource BoolToVisibility}}" />
+            <TextBlock Text="{Binding EngineStatus}" FontSize="12" Margin="12,0,0,0"
+                       VerticalAlignment="Center"
+                       Foreground="{StaticResource TextMuted}" />
+          </StackPanel>
+        </Grid>
+      </Border>
+    </Grid>
+  </Grid>
+</Window>

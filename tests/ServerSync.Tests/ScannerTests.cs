@@ -1,0 +1,523 @@
+using FluentAssertions;
+using ServerSync.Core.Models;
+using ServerSync.Core.Platform;
+using ServerSync.Core.Scanning;
+using ServerSync.Core.Terminal;
+using Xunit;
+
+namespace ServerSync.Tests;
+
+public class RemoteScannerTests
+{
+    /// <summary>实测样本：取自 managed-example 真实 find -printf 输出（2026-08-31）。</summary>
+    private const string RealFindOutput =
+        "d\t4096\t1788182892.0164198700\t775\t\t./empty\n" +
+        "d\t4096\t1788182892.0144198870\t775\t\t./sub\n" +
+        "f\t1\t1788182892.0144198870\t664\t\t./sub/中文.txt\n" +
+        "f\t3\t1788182892.0144198870\t664\t\t./a.txt\n" +
+        "l\t5\t1788182892.0174198620\t777\ta.txt\t./link.txt\n";
+
+    [Fact]
+    public void ParseFindOutput_HandlesRealSample()
+    {
+        var entries = RemoteScanner.ParseFindOutput(RealFindOutput);
+
+        entries.Should().HaveCount(5);
+
+        // 文件
+        entries["a.txt"].IsDir.Should().BeFalse();
+        entries["a.txt"].Size.Should().Be(3);
+        entries["a.txt"].UnixMode.Should().Be(0b110_110_100);   // 0664
+
+        // 中文路径
+        entries.Should().ContainKey("sub/中文.txt");
+        entries["sub/中文.txt"].Size.Should().Be(1);
+
+        // 空目录必须被捕获
+        entries["empty"].IsDir.Should().BeTrue();
+        entries["empty"].Size.Should().Be(0);       // 目录大小归零，避免污染统计
+
+        // 符号链接
+        entries["link.txt"].IsSymlink.Should().BeTrue();
+        entries["link.txt"].LinkTarget.Should().Be("a.txt");
+    }
+
+    [Fact]
+    public void ParseFindOutput_StripsLeadingDotSlash() =>
+        RemoteScanner.ParseFindOutput("f\t10\t1700000000.0\t644\t\t./src/a.txt\n")
+            .Should().ContainKey("src/a.txt");
+
+    [Fact]
+    public void ParseFindOutput_HandlesPathWithTab()
+    {
+        // 路径含 \t：只切前 5 个分隔符，路径列保持完整
+        var line = "f\t10\t1700000000.0\t644\t\t./we\tird.txt\n";
+        var entries = RemoteScanner.ParseFindOutput(line);
+
+        entries.Should().ContainSingle();
+        entries.Keys.Single().Should().Be("we\tird.txt");
+    }
+
+    [Fact]
+    public void ParseFindOutput_SkipsMalformedLines()
+    {
+        var entries = RemoteScanner.ParseFindOutput(
+            "garbage\n" +
+            "f\t10\t1700000000.0\t644\t\t./ok.txt\n" +
+            "\n" +
+            "too\tfew\tcols\n");
+
+        entries.Should().ContainSingle().And.ContainKey("ok.txt");
+    }
+
+    [Fact]
+    public void ParseFindOutput_HandlesCrLf() =>
+        RemoteScanner.ParseFindOutput("f\t10\t1700000000.0\t644\t\t./a.txt\r\n")
+            .Should().ContainKey("a.txt");
+
+    // ---------- 时间戳解析 ----------
+
+    [Theory]
+    [InlineData("1788182892.0164198700", 1788182892016L)]
+    [InlineData("1788182892.9999999999", 1788182892999L)]
+    [InlineData("1700000000.0", 1700000000000L)]
+    [InlineData("1700000000", 1700000000000L)]
+    [InlineData("1700000000.5", 1700000000500L)]
+    [InlineData("1700000000.05", 1700000000050L)]
+    [InlineData("1700000000.005", 1700000000005L)]
+    public void ParseEpochToMs_PreservesSubSecond(string epoch, long expected) =>
+        RemoteScanner.ParseEpochToMs(epoch).Should().Be(expected);
+
+    [Fact]
+    public void ParseEpochToMs_HandlesGarbage() =>
+        RemoteScanner.ParseEpochToMs("not-a-number").Should().Be(0);
+
+    // ---------- find 命令构造 ----------
+
+    [Fact]
+    public void BuildFindCommand_AlwaysIncludesBuiltInExcludes()
+    {
+        var cmd = RemoteScanner.BuildFindCommand("/opt/ws", null);
+
+        cmd.Should().Contain(".serversync-trash");
+        cmd.Should().Contain(".serversync-tmp-*");
+        cmd.Should().Contain("-prune");
+    }
+
+    [Fact]
+    public void BuildFindCommand_QuotesPathWithSpaces()
+    {
+        var cmd = RemoteScanner.BuildFindCommand("/opt/my ws", null);
+        cmd.Should().Contain("'/opt/my ws'");
+    }
+
+    [Fact]
+    public void BuildFindCommand_EscapesSingleQuote()
+    {
+        var cmd = RemoteScanner.BuildFindCommand("/opt/it's", null);
+        cmd.Should().Contain(@"'/opt/it'\''s'");
+    }
+
+    [Fact]
+    public void BuildFindCommand_IncludesAllThreeTypes()
+    {
+        var cmd = RemoteScanner.BuildFindCommand("/x", null);
+
+        cmd.Should().Contain("-type f");
+        cmd.Should().Contain("-type d");     // 空目录必须枚举
+        cmd.Should().Contain("-type l");     // 软链
+    }
+
+    [Fact]
+    public void BuildFindCommand_MergesUserRules()
+    {
+        var cmd = RemoteScanner.BuildFindCommand("/x", ["node_modules", "dist"]);
+
+        cmd.Should().Contain("'node_modules'");
+        cmd.Should().Contain("'dist'");
+    }
+
+    [Fact]
+    public void ShellQuote_EscapesCorrectly()
+    {
+        RemoteScanner.ShellQuote("plain").Should().Be("'plain'");
+        RemoteScanner.ShellQuote("it's").Should().Be(@"'it'\''s'");
+        RemoteScanner.ShellQuote("$(whoami)").Should().Be("'$(whoami)'");
+    }
+
+    // ---------- 扫描结果统计 ----------
+
+    [Fact]
+    public void ScanResult_ComputesStats()
+    {
+        var entries = RemoteScanner.ParseFindOutput(RealFindOutput);
+        var result = new RemoteScanResult(entries, RootExists: true, UsedFallback: false);
+
+        result.DirCount.Should().Be(2);
+        result.FileCount.Should().Be(3);      // 2 文件 + 1 软链
+        result.TotalBytes.Should().Be(9);     // 1 + 3 + 5
+        result.IsEmpty.Should().BeFalse();
+    }
+
+    [Fact]
+    public void ScanResult_EmptyIsDetected() =>
+        new RemoteScanResult([], true, false).IsEmpty.Should().BeTrue();
+}
+
+public class RemoteCapabilitiesTests
+{
+    private static RemoteCapabilities Caps(
+        bool tar = true, bool gzip = true, bool zstd = false,
+        bool zip = false, bool sevenZip = false, long freeKb = 10_000_000) =>
+        new(tar, gzip, zstd, zip, sevenZip, HasTmux: true,
+            SupportsFindPrintf: true, FreeSpaceKb: freeKb);
+
+    [Fact]
+    public void ChooseFormat_PrefersTarGz() =>
+        Caps().ChooseFormat(ArchiveFormat.Auto).Should().Be(ArchiveFormat.TarGz);
+
+    [Fact]
+    public void ChooseFormat_RespectsSupportedPreference() =>
+        Caps(zstd: true).ChooseFormat(ArchiveFormat.TarZst).Should().Be(ArchiveFormat.TarZst);
+
+    [Fact]
+    public void ChooseFormat_IgnoresUnsupportedPreference()
+    {
+        // 偏好 zip 但远端无 zip/7z → 回退 tar.gz
+        Caps(zip: false, sevenZip: false)
+            .ChooseFormat(ArchiveFormat.Zip).Should().Be(ArchiveFormat.TarGz);
+    }
+
+    [Fact]
+    public void ChooseFormat_FallsBackToZipWhenNoTar() =>
+        Caps(tar: false, gzip: false, zip: true)
+            .ChooseFormat(ArchiveFormat.Auto).Should().Be(ArchiveFormat.Zip);
+
+    [Fact]
+    public void Supports_ChecksZipViaSevenZip() =>
+        Caps(sevenZip: true).Supports(ArchiveFormat.Zip).Should().BeTrue();
+
+    [Fact]
+    public void HasRoomForArchive_AccountsForCompressionAndMargin()
+    {
+        // 1GB 源 → 预估包 400MB × 1.2 = 480MB
+        var enough = Caps(freeKb: 1_000_000);        // ~1GB 可用
+        var tight = Caps(freeKb: 100_000);           // ~100MB 可用
+
+        enough.HasRoomForArchive(1_000_000_000).Should().BeTrue();
+        tight.HasRoomForArchive(1_000_000_000).Should().BeFalse();
+    }
+}
+
+public class LocalScannerTests : IDisposable
+{
+    private readonly string _root;
+    private readonly LocalScanner _scanner = new();
+
+    public LocalScannerTests()
+    {
+        _root = Path.Combine(Path.GetTempPath(), $"sslocal-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_root);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_root, true);
+        }
+        catch
+        {
+            // 清理失败不影响测试结论
+        }
+    }
+
+    private void Write(string rel, string content = "x")
+    {
+        var full = Path.Combine(_root, rel.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        File.WriteAllText(full, content);
+    }
+
+    private void MakeDir(string rel) =>
+        Directory.CreateDirectory(Path.Combine(_root, rel.Replace('/', Path.DirectorySeparatorChar)));
+
+    [Fact]
+    public void Scan_FindsFilesAndDirectories()
+    {
+        Write("a.txt", "hello");
+        Write("src/index.js", "code");
+        MakeDir("emptydir");
+
+        var result = _scanner.Scan(_root);
+
+        result.RootExists.Should().BeTrue();
+        result.Entries.Should().ContainKey("a.txt");
+        result.Entries.Should().ContainKey("src/index.js");
+        result.Entries.Should().ContainKey("src");
+        result.Entries.Should().ContainKey("emptydir");   // 空目录必须捕获
+
+        result.Entries["emptydir"].IsDir.Should().BeTrue();
+        result.Entries["a.txt"].Size.Should().Be(5);
+    }
+
+    [Fact]
+    public void Scan_IncludesDotFiles()
+    {
+        // 关键：.env / .gitignore 在 Windows 上常被标隐藏，
+        // 若沿用 AttributesToSkip 默认值会被静默漏掉
+        Write(".env", "SECRET=1");
+        Write(".gitignore", "bin/");
+
+        var result = _scanner.Scan(_root);
+
+        result.Entries.Should().ContainKey(".env");
+        result.Entries.Should().ContainKey(".gitignore");
+    }
+
+    [Fact]
+    public void Scan_IncludesHiddenAttributeFiles()
+    {
+        Write("hidden.txt");
+        File.SetAttributes(Path.Combine(_root, "hidden.txt"), FileAttributes.Hidden);
+
+        _scanner.Scan(_root).Entries.Should().ContainKey("hidden.txt");
+    }
+
+    [Fact]
+    public void Scan_HandlesChinesePaths()
+    {
+        Write("中文目录/文件.txt", "内容");
+
+        var result = _scanner.Scan(_root);
+
+        result.Entries.Should().ContainKey("中文目录/文件.txt");
+        result.Entries.Should().ContainKey("中文目录");
+    }
+
+    [Fact]
+    public void Scan_AppliesExcludeRules()
+    {
+        Write("keep.txt");
+        Write("node_modules/pkg/index.js");
+        Write("dist/bundle.js");
+
+        var result = _scanner.Scan(_root, ["node_modules", "dist"]);
+
+        result.Entries.Should().ContainKey("keep.txt");
+        result.Entries.Keys.Should().NotContain(k => k.StartsWith("node_modules", StringComparison.Ordinal));
+        result.Entries.Keys.Should().NotContain(k => k.StartsWith("dist", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Scan_AlwaysExcludesBuiltIns()
+    {
+        // 回收站与临时目录在同步根内部，不排除会被双向同步导致无限膨胀
+        Write(".serversync-trash/20260831-120000-abcd1234/old.txt");
+        Write(".serversync-manifest.jsonl");
+        Write("normal.txt");
+
+        var result = _scanner.Scan(_root);
+
+        result.Entries.Should().ContainKey("normal.txt");
+        result.Entries.Keys.Should().NotContain(k => k.Contains("serversync-trash", StringComparison.Ordinal));
+        result.Entries.Should().NotContainKey(".serversync-manifest.jsonl");
+    }
+
+    [Fact]
+    public void Scan_MissingRootIsReported()
+    {
+        var result = _scanner.Scan(Path.Combine(_root, "nope"));
+
+        result.RootExists.Should().BeFalse();
+        result.IsEmpty.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Scan_EmptyRootIsDetected() =>
+        _scanner.Scan(_root).IsEmpty.Should().BeTrue();
+
+    [Fact]
+    public void Scan_ComputesStats()
+    {
+        Write("a.txt", "12345");
+        Write("b.txt", "123");
+        MakeDir("d");
+
+        var result = _scanner.Scan(_root);
+
+        result.FileCount.Should().Be(2);
+        result.DirCount.Should().Be(1);
+        result.TotalBytes.Should().Be(8);
+    }
+
+    [Fact]
+    public void Scan_MtimeIsUtcMilliseconds()
+    {
+        Write("a.txt");
+        var result = _scanner.Scan(_root);
+
+        var mtime = DateTimeOffset.FromUnixTimeMilliseconds(result.Entries["a.txt"].MtimeMs);
+        mtime.Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1));
+    }
+
+    [Fact]
+    public void FindCaseConflicts_DetectsSameNameDifferentCase()
+    {
+        var entries = new Dictionary<string, Entry>(StringComparer.Ordinal)
+        {
+            ["Foo.txt"] = new("Foo.txt", false, 1, 0),
+            ["foo.txt"] = new("foo.txt", false, 1, 0),
+            ["other.txt"] = new("other.txt", false, 1, 0),
+        };
+
+        var conflicts = LocalScanner.FindCaseConflicts(entries);
+
+        conflicts.Should().HaveCount(2);
+        conflicts.Should().Contain("Foo.txt").And.Contain("foo.txt");
+        conflicts.Should().NotContain("other.txt");
+    }
+
+    [Fact]
+    public void IsLocked_DetectsOpenFile()
+    {
+        Write("locked.txt");
+        var full = Path.Combine(_root, "locked.txt");
+
+        LocalScanner.IsLocked(full).Should().BeFalse();
+
+        using (File.Open(full, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            LocalScanner.IsLocked(full).Should().BeTrue();
+        }
+
+        LocalScanner.IsLocked(full).Should().BeFalse();
+    }
+
+    [Fact]
+    public void IsLocked_MissingFileIsNotLocked() =>
+        LocalScanner.IsLocked(Path.Combine(_root, "nope.txt")).Should().BeFalse();
+
+    [Fact]
+    public void Scan_IntegratesWithDiffScanner()
+    {
+        // 本地扫描结果可直接喂给 DiffScanner
+        Write("a.txt", "local");
+        MakeDir("shared");
+
+        var local = _scanner.Scan(_root).Entries;
+        var remote = RemoteScanner.ParseFindOutput(
+            "d\t4096\t1700000000.0\t775\t\t./shared\n" +
+            "f\t6\t1700000000.0\t664\t\t./b.txt\n");
+
+        var plan = new DiffScanner().PlanMerge(DiffScanner.NoBaseline, local, remote);
+
+        // 本地有 a.txt、远端有 b.txt，shared 两边都有
+        plan.Changes.Should().Contain(c => c.Path == "a.txt" && c.Flow == ChangeFlow.LocalToRemote);
+        plan.Changes.Should().Contain(c => c.Path == "b.txt" && c.Flow == ChangeFlow.RemoteToLocal);
+    }
+}
+
+public class TtmuxLauncherTests
+{
+    private static Workspace Ws() => new()
+    {
+        Name = "my project",
+        SshHost = "example-host",
+        LocalPath = @"D:\code\my project",
+        RemotePath = "/opt/ws/my project",
+        RemoteSessionId = "crw-demo",
+    };
+
+    [Fact]
+    public void BuildRemoteCommand_UsesTmuxNewSessionAttach()
+    {
+        var cmd = TtmuxLauncher.BuildRemoteCommand(Ws());
+
+        // -A 保证断线重连时 attach 回原会话，Claude 上下文不丢
+        cmd.Should().Contain("tmux new-session -A -s");
+        cmd.Should().Contain("ssh -t");
+        cmd.Should().Contain("mkdir -p");
+    }
+
+    [Fact]
+    public void BuildRemoteCommand_QuotesPathsWithSpaces()
+    {
+        var cmd = TtmuxLauncher.BuildRemoteCommand(Ws());
+
+        // 路径含空格必须被引号包裹，否则会被拆成两个 token
+        cmd.Should().Contain("'/opt/ws/my project'");
+    }
+
+    [Fact]
+    public void BuildRemoteCommand_EscapesSingleQuoteInPath()
+    {
+        var ws = Ws();
+        ws.RemotePath = "/opt/it's";
+
+        var cmd = TtmuxLauncher.BuildRemoteCommand(ws);
+
+        // 双层嵌套引用：远端命令整体被再引一次，故单引号被转义两遍 —— 这是正确行为。
+        // 断言不写死转义结果，而验证「裸引号不残留」这个语义。
+        cmd.Should().NotContain("/opt/it's ");
+        cmd.Should().Contain(@"'\''");
+        cmd.Should().StartWith("ssh -t 'example-host' '");
+
+        // 单层引用的正确性单独验证
+        TtmuxLauncher.Q("/opt/it's").Should().Be(@"'/opt/it'\''s'");
+    }
+
+    [Fact]
+    public void BuildRemoteCommand_FallsBackToWorkspaceNameForSession()
+    {
+        var ws = Ws();
+        ws.RemoteSessionId = "";
+
+        // 未指定会话 ID 时用工作区名，且需净化为合法 tmux 名
+        TtmuxLauncher.BuildRemoteCommand(ws).Should().Contain("'my-project'");
+    }
+
+    [Theory]
+    [InlineData("crw-demo", "crw-demo")]
+    [InlineData("My Project", "my-project")]
+    [InlineData("a/b:c", "a-b-c")]
+    [InlineData("中文名", "claude")]          // 全非法字符 → 兜底
+    [InlineData("", "claude")]
+    [InlineData("--multi--dash--", "multi-dash")]
+    public void SafeTmuxId_SanitizesNames(string raw, string expected) =>
+        TtmuxLauncher.SafeTmuxId(raw).Should().Be(expected);
+
+    [Fact]
+    public void Q_EscapesForPosixShell()
+    {
+        TtmuxLauncher.Q("plain").Should().Be("'plain'");
+        TtmuxLauncher.Q("with space").Should().Be("'with space'");
+        TtmuxLauncher.Q("it's").Should().Be(@"'it'\''s'");
+        TtmuxLauncher.Q("$(rm -rf /)").Should().Be("'$(rm -rf /)'");
+    }
+
+    [Fact]
+    public async Task PingAsync_ReturnsFalseWhenPipeMissing()
+    {
+        var client = new TtmuxPipeClient("ttmux-nonexistent-" + Guid.NewGuid().ToString("N"));
+        (await client.PingAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task OpenClaudeAsync_FailsGracefullyWithoutTtmux()
+    {
+        var launcher = new TtmuxLauncher(ttmuxPath: null);
+
+        // ToolLocator 可能在本机找到 ttmux；仅当确实没有时才断言失败信息
+        if (launcher.TtmuxPath is null)
+        {
+            var result = await launcher.OpenClaudeAsync(Ws());
+            result.Success.Should().BeFalse();
+            result.Message.Should().Contain("ttmux");
+        }
+    }
+
+    [Fact]
+    public void EffectiveTtmuxWorkspace_NamespacesByDefault() =>
+        Ws().EffectiveTtmuxWorkspace.Should().Be("serversync/my project");
+}

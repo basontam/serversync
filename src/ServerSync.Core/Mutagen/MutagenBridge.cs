@@ -1,0 +1,205 @@
+using System.Text.Json;
+using ServerSync.Core.Models;
+using ServerSync.Core.Platform;
+
+namespace ServerSync.Core.Mutagen;
+
+public sealed class MutagenVersionMismatchException(string expected, string actual)
+    : Exception($"Mutagen 版本不匹配：期望 {expected}，实际 {actual}。" +
+                "JSON 输出格式未保证跨版本稳定，请重跑契约测试后更新锁定版本。")
+{
+    public string Expected { get; } = expected;
+
+    public string Actual { get; } = actual;
+}
+
+/// <summary>
+/// Mutagen CLI 封装。所有状态读取走 --template='{{ json . }}'，
+/// 绝不解析人类可读文本。见规格 §3.2。
+/// </summary>
+public sealed class MutagenBridge(string mutagenPath, ProcessRunner? runner = null)
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString,
+    };
+
+    private const string JsonTemplate = "{{ json . }}";
+
+    private readonly ProcessRunner _runner = runner ?? new ProcessRunner();
+
+    public string MutagenPath { get; } = mutagenPath;
+
+    // ---------- 版本 ----------
+
+    public async Task<string> GetVersionAsync(CancellationToken ct = default)
+    {
+        var r = await _runner.RunAsync(
+            MutagenPath, ["version"], TimeSpan.FromSeconds(15), ct: ct).ConfigureAwait(false);
+
+        if (!r.Success)
+        {
+            throw new ProcessException($"mutagen version 失败：{r.Combined}", r);
+        }
+
+        return r.StdOut.Trim();
+    }
+
+    /// <summary>校验版本，与锁定值不符则抛异常拒绝启动。</summary>
+    public async Task EnsureVersionAsync(string pinnedVersion, CancellationToken ct = default)
+    {
+        var actual = await GetVersionAsync(ct).ConfigureAwait(false);
+        if (!actual.Equals(pinnedVersion, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new MutagenVersionMismatchException(pinnedVersion, actual);
+        }
+    }
+
+    // ---------- 守护进程 ----------
+
+    public async Task<bool> StartDaemonAsync(CancellationToken ct = default)
+    {
+        var r = await _runner.RunAsync(
+            MutagenPath, ["daemon", "start"], TimeSpan.FromSeconds(30), ct: ct).ConfigureAwait(false);
+
+        // 已在运行时也返回非零，视为成功
+        return r.Success || r.Combined.Contains("already running", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public Task<ProcessResult> StopDaemonAsync(CancellationToken ct = default) =>
+        _runner.RunAsync(MutagenPath, ["daemon", "stop"], TimeSpan.FromSeconds(30), ct: ct);
+
+    // ---------- 会话查询 ----------
+
+    /// <summary>列出会话。workspaceId 为 null 时列出所有带 serversync 标签的会话。</summary>
+    public async Task<List<MutagenSession>> ListAsync(
+        Guid? workspaceId = null,
+        CancellationToken ct = default)
+    {
+        var args = new List<string> { "sync", "list" };
+
+        args.Add("--label-selector");
+        args.Add(workspaceId.HasValue
+            ? MutagenLabels.Selector(workspaceId.Value)
+            : MutagenLabels.AnySelector);
+
+        args.Add($"--template={JsonTemplate}");
+
+        var r = await _runner.RunAsync(
+            MutagenPath, args, TimeSpan.FromSeconds(20), ct: ct).ConfigureAwait(false);
+
+        if (!r.Success)
+        {
+            throw new ProcessException($"mutagen sync list 失败：{r.Combined}", r);
+        }
+
+        return ParseSessions(r.StdOut);
+    }
+
+    /// <summary>解析 JSON 输出。空输出与 null 都视为空列表。</summary>
+    public static List<MutagenSession> ParseSessions(string json)
+    {
+        var trimmed = json.Trim();
+        if (trimmed.Length == 0 || trimmed == "null")
+        {
+            return [];
+        }
+
+        // 顶层是 Session 数组；但单会话模板可能返回对象
+        if (trimmed.StartsWith('{'))
+        {
+            var single = JsonSerializer.Deserialize<MutagenSession>(trimmed, JsonOptions);
+            return single is null ? [] : [single];
+        }
+
+        return JsonSerializer.Deserialize<List<MutagenSession>>(trimmed, JsonOptions) ?? [];
+    }
+
+    // ---------- 会话生命周期 ----------
+
+    public async Task<string> CreateAsync(
+        Workspace ws,
+        WorkMode mode,
+        CancellationToken ct = default)
+    {
+        var args = BuildCreateArgs(ws, mode);
+
+        var r = await _runner.RunAsync(
+            MutagenPath, args, TimeSpan.FromMinutes(2), ct: ct).ConfigureAwait(false);
+
+        if (!r.Success)
+        {
+            throw new ProcessException($"创建同步会话失败：{r.Combined}", r);
+        }
+
+        return SessionName(ws);
+    }
+
+    /// <summary>构造 create 参数。见规格 §3.4。</summary>
+    public static List<string> BuildCreateArgs(Workspace ws, WorkMode mode)
+    {
+        var args = new List<string>
+        {
+            "sync", "create",
+            "--name", SessionName(ws),
+            "--label", MutagenLabels.Selector(ws.Id),
+        };
+
+        // 同步模式
+        args.Add("--sync-mode");
+        args.Add(mode == WorkMode.Mirror ? "one-way-replica" : "two-way-safe");
+
+        // 监听模式：实时用 portable，手动/镜像用 no-watch（靠 flush 触发）
+        args.Add("--watch-mode");
+        args.Add(mode == WorkMode.Realtime ? "portable" : "no-watch");
+
+        // 暖存保持默认（~/.mutagen），不污染同步目录 —— DiffScanner 干净预览的前提
+
+        foreach (var rule in ws.ExcludeRules
+                     .Concat(Workspace.BuiltInExcludes)
+                     .Where(r => !string.IsNullOrWhiteSpace(r))
+                     .Distinct(StringComparer.Ordinal))
+        {
+            args.Add("--ignore");
+            args.Add(rule);
+        }
+
+        // 端点：alpha=本地，beta=远端（身份固定，与操作角色无关）
+        args.Add(ws.LocalPath);
+        args.Add(RemoteUrl(ws));
+
+        return args;
+    }
+
+    public static string SessionName(Workspace ws) =>
+        $"serversync-{ws.Id.ToString("N")[..8]}";
+
+    public static string RemoteUrl(Workspace ws)
+    {
+        var hostPart = string.IsNullOrWhiteSpace(ws.SshUser)
+            ? ws.SshHost
+            : $"{ws.SshUser}@{ws.SshHost}";
+
+        return $"{hostPart}:{ws.RemotePath}";
+    }
+
+    public Task<ProcessResult> FlushAsync(string sessionName, CancellationToken ct = default) =>
+        _runner.RunAsync(
+            MutagenPath, ["sync", "flush", sessionName], TimeSpan.FromMinutes(30), ct: ct);
+
+    public Task<ProcessResult> PauseAsync(string sessionName, CancellationToken ct = default) =>
+        _runner.RunAsync(MutagenPath, ["sync", "pause", sessionName], TimeSpan.FromSeconds(30), ct: ct);
+
+    public Task<ProcessResult> ResumeAsync(string sessionName, CancellationToken ct = default) =>
+        _runner.RunAsync(MutagenPath, ["sync", "resume", sessionName], TimeSpan.FromMinutes(2), ct: ct);
+
+    /// <summary>清除会话历史。未删内容会被当作新内容推回——用于撤销误删。</summary>
+    public Task<ProcessResult> ResetAsync(string sessionName, CancellationToken ct = default) =>
+        _runner.RunAsync(MutagenPath, ["sync", "reset", sessionName], TimeSpan.FromMinutes(5), ct: ct);
+
+    /// <summary>删除会话。官方明确：不会删除任何端点文件。</summary>
+    public Task<ProcessResult> TerminateAsync(string sessionName, CancellationToken ct = default) =>
+        _runner.RunAsync(
+            MutagenPath, ["sync", "terminate", sessionName], TimeSpan.FromSeconds(60), ct: ct);
+}

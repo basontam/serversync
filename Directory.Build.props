@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <WarningsNotAsErrors>CS1591</WarningsNotAsErrors>
+    <!--
+      不可设为 true：InvariantGlobalization 会禁用 ICU，
+      导致 String.Normalize(FormC) 静默失效，NFD 路径无法归一化。
+      跨 macOS/Linux 同步时会把「看起来一样」的中文/带音标路径判为两个不同文件。
+    -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+</Project>

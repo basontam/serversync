@@ -1,0 +1,161 @@
+<Application x:Class="ServerSync.App.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:tb="http://www.hardcodet.net/taskbar"
+             xmlns:vm="clr-namespace:ServerSync.App.ViewModels"
+             xmlns:v="clr-namespace:ServerSync.App.Views"
+             xmlns:conv="clr-namespace:ServerSync.App.Converters"
+             ShutdownMode="OnExplicitShutdown">
+  <Application.Resources>
+
+    <!-- ===== 转换器 ===== -->
+    <conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+    <conv:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibility" />
+    <conv:CountToVisibilityConverter x:Key="CountToVisibility" />
+    <conv:NullToVisibilityConverter x:Key="NullToVisibility" />
+    <conv:BoolToStatusBrushConverter x:Key="BoolToStatusBrush" />
+    <conv:StringToBrushConverter x:Key="StringToBrush" />
+    <conv:RatioToPercentConverter x:Key="RatioToPercent" />
+
+    <!-- ===== 枚举数据源 ===== -->
+    <x:Static x:Key="WorkModeValues" Member="vm:EnumSources.WorkModes" />
+    <x:Static x:Key="ResolutionValues" Member="vm:EnumSources.Resolutions" />
+    <x:Static x:Key="ArchiveFormatValues" Member="vm:EnumSources.ArchiveFormats" />
+
+    <!-- ===== 配色（浅色主题） ===== -->
+    <SolidColorBrush x:Key="BgPrimary"    Color="#FFFFFF" />
+    <SolidColorBrush x:Key="BgSecondary"  Color="#F5F5F3" />
+    <SolidColorBrush x:Key="BgTertiary"   Color="#FAFAF8" />
+    <SolidColorBrush x:Key="BorderSoft"   Color="#E2E2DF" />
+    <SolidColorBrush x:Key="TextPrimary"  Color="#1F1F1E" />
+    <SolidColorBrush x:Key="TextMuted"    Color="#6B6B66" />
+    <SolidColorBrush x:Key="AccentPush"   Color="#185FA5" />
+    <SolidColorBrush x:Key="AccentPull"   Color="#1D9E75" />
+    <SolidColorBrush x:Key="AccentWarn"   Color="#BA7517" />
+    <SolidColorBrush x:Key="AccentDanger" Color="#A32D2D" />
+
+    <!-- ===== 基础样式 ===== -->
+    <Style TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+      <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="TextOptions.TextFormattingMode" Value="Display" />
+    </Style>
+
+    <Style TargetType="Button">
+      <Setter Property="Padding" Value="10,5" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+      <Setter Property="BorderBrush" Value="{StaticResource BorderSoft}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="6"
+                    Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{StaticResource BgSecondary}" />
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.4" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="TextBox">
+      <Setter Property="Padding" Value="7,5" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI" />
+      <Setter Property="BorderBrush" Value="{StaticResource BorderSoft}" />
+      <Setter Property="Background" Value="{StaticResource BgPrimary}" />
+    </Style>
+
+    <Style TargetType="ComboBox">
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI" />
+      <Setter Property="Padding" Value="6,4" />
+    </Style>
+
+    <Style TargetType="GridViewColumnHeader">
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontWeight" Value="Normal" />
+      <Setter Property="Foreground" Value="{StaticResource TextMuted}" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="Padding" Value="8,6" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0,0,0,1" />
+      <Setter Property="BorderBrush" Value="{StaticResource BorderSoft}" />
+    </Style>
+
+    <Style TargetType="ListViewItem">
+      <Setter Property="Padding" Value="4,2" />
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
+
+    <!-- 左侧导航项：用 RadioButton 实现互斥切换 -->
+    <Style x:Key="NavItemStyle" TargetType="RadioButton">
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Margin" Value="0,1" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Bd" Background="Transparent" CornerRadius="6"
+                    Padding="12,8">
+              <ContentPresenter VerticalAlignment="Center" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="#EDEDEA" />
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{StaticResource BgPrimary}" />
+                <Setter Property="FontWeight" Value="Medium" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI" />
+    </Style>
+
+    <!-- ===== 托盘 ===== -->
+    <vm:TrayViewModel x:Key="TrayVm" />
+
+    <tb:TaskbarIcon x:Key="TrayIcon"
+                    ToolTipText="ServerSync"
+                    IconSource="/Resources/app.ico"
+                    DataContext="{StaticResource TrayVm}"
+                    MenuActivation="RightClick"
+                    PopupActivation="LeftClick">
+      <tb:TaskbarIcon.TrayPopup>
+        <v:TrayFlyout />
+      </tb:TaskbarIcon.TrayPopup>
+
+      <tb:TaskbarIcon.ContextMenu>
+        <ContextMenu>
+          <MenuItem Header="打开主窗口" Click="OnOpenMainWindow" />
+          <Separator />
+          <MenuItem Header="刷新状态" Command="{Binding RefreshCommand}" />
+          <Separator />
+          <MenuItem Header="退出 ServerSync" Command="{Binding ExitCommand}" />
+        </ContextMenu>
+      </tb:TaskbarIcon.ContextMenu>
+    </tb:TaskbarIcon>
+
+  </Application.Resources>
+</Application>

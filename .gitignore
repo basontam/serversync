@@ -1,20 +1,31 @@
-.DS_Store
+# .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
 
-# Xcode user state and build outputs
-DerivedData/
-build/
-*.xcuserstate
-xcuserdata/
+# 发布产物（tools/publish.ps1 生成，不入库）
+dist/
 
-# Swift Package Manager build output
-.build/
+# 会话工作区数据（本地记忆，不入库）
+.workbuddy/
 
-# Local app data, logs, and archives
+# NuGet
+*.nupkg
+.nuget-packages/
+
+# Mutagen 运行时产物（约 100MB，不入库；按《技术实现规格》§3.1 从制品库获取）
+runtime/mutagen/*.exe
+runtime/mutagen/*.tar.gz
+
+# 本地日志与临时探测文件
+_*.log
+_*.txt
+_*.py
 *.log
-*.xcarchive
-*.dSYM
 
-# Local secrets and SSH material
+# 敏感信息
 .env
 .env.*
 *.pem
