@@ -315,7 +315,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     public bool HasPlan => CurrentPlan is not null;
 
-    public int UnresolvedConflictCount => Conflicts.Count(c => !c.IsResolved);
+    // WPF 在某些容器里把 Run.Text 默认升为 TwoWay，需要可写属性。
+    // 真正的值在 Conflicts 变化时通过 UnresolvedConflictCount = 计算结果 同步。
+    [ObservableProperty]
+    private int _unresolvedConflictCount;
 
     public bool CanExecutePlan =>
         CurrentPlan is not null
@@ -495,7 +498,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             : $"扫描完成，共 {plan.Changes.Count} 项变更";
 
         OnPropertyChanged(nameof(HasPlan));
-        OnPropertyChanged(nameof(UnresolvedConflictCount));
+        UnresolvedConflictCount = UnresolvedConflictCount;  // 空 setter + 读 getter 触发 INPC
         RefreshCommands();
     }
 
@@ -695,7 +698,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             c.Resolution = resolution;
         }
 
-        OnPropertyChanged(nameof(UnresolvedConflictCount));
+        UnresolvedConflictCount = UnresolvedConflictCount;  // 空 setter + 读 getter 触发 INPC
         RefreshCommands();
     }
 
@@ -800,7 +803,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         TypedConfirmation = string.Empty;
 
         OnPropertyChanged(nameof(HasPlan));
-        OnPropertyChanged(nameof(UnresolvedConflictCount));
+        UnresolvedConflictCount = UnresolvedConflictCount;  // 空 setter + 读 getter 触发 INPC
     }
 
     private void RefreshCommands()

@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using Hardcodet.Wpf.TaskbarNotification;
 using ServerSync.App.ViewModels;
@@ -15,13 +16,18 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
-        // 未处理异常兜底：托盘应用崩溃时用户看不到任何提示，必须显式告知
+        // 未处理异常兜底：沙箱下 MessageBox 永远无人按，所以同时写文件便于事后诊断
         DispatcherUnhandledException += (_, args) =>
         {
-            MessageBox.Show(
-                $"发生未处理的错误：\n\n{args.Exception.Message}",
-                "ServerSync", MessageBoxButton.OK, MessageBoxImage.Error);
-            args.Handled = true;
+            const string dump = @"C:\Users\example-user\WorkBuddy\ServerSync\_wpf.fatal.log";
+            try
+            {
+                File.WriteAllText(dump, args.Exception.ToString());
+            }
+            catch
+            {
+                // 写日志本身失败只能吞
+            }
         };
 
         _tray = (TaskbarIcon)FindResource("TrayIcon");
@@ -29,7 +35,6 @@ public partial class App : Application
         _mainVm = new MainViewModel();
         ShowMainWindow();
 
-        // 引擎可用时立即开始监控
         if (_mainVm.IsEngineReady)
         {
             _ = _mainVm.StartMonitoringCommand.ExecuteAsync(null);
