@@ -151,6 +151,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         SelectedWorkspace = _repo.Current;
         RefreshEnvironmentStatus();
+
+        // 对齐原版 .task { await checkStatus(showResult: false) }：启动时静默体检一次
+        _ = CheckConnectionAsync();
     }
 
     // ---------- 环境 ----------
@@ -200,6 +203,128 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         EnvironmentSummary = HasBlockers
             ? $"{Blockers.Count} 项待处理"
             : "环境就绪";
+    }
+
+    // ---------- 连接体检（对齐原版 checkStatus + statusSection） ----------
+
+    public ObservableCollection<HealthCheckItem> HealthItems { get; } = [];
+
+    [ObservableProperty]
+    private string _connectionLabel = "未检查";
+
+    [ObservableProperty]
+    private bool _isChecking;
+
+    [RelayCommand]
+    private async Task CheckConnectionAsync()
+    {
+        if (SelectedWorkspace is not { } ws || IsChecking)
+        {
+            return;
+        }
+
+        IsChecking = true;
+        ConnectionLabel = "检查中…";
+
+        try
+        {
+            var health = await new HealthService()
+                .CheckAsync(ws).ConfigureAwait(true);
+
+            HealthItems.Clear();
+            foreach (var item in health.Items)
+            {
+                HealthItems.Add(item);
+            }
+
+            ConnectionLabel = health.Label;
+
+            _state.AppendHistory(
+                ws.Id, "Check Status",
+                health.SshOk ? "Success" : "Failed",
+                string.Join("\n", health.Items.Select(i => $"{i.Name}: {i.Detail}")));
+
+            // 对齐原版：健康时顺带提示哪个账号 / 哪个目录，需关注时列问题清单
+            StatusMessage = health.Health == ConnectionHealth.Healthy
+                ? $"{ws.Name} 就绪（{health.AuthSummary}）"
+                : string.Join("；", health.Items.Where(i => !i.Ok).Select(i => $"{i.Name} {i.Detail}"));
+        }
+        catch (Exception ex)
+        {
+            ConnectionLabel = "检查失败";
+            StatusMessage = $"体检失败：{ex.Message}";
+        }
+        finally
+        {
+            IsChecking = false;
+        }
+    }
+
+    // ---------- 远端子目录（对齐原版 remoteProjectDirectories + chooseRemoteDirectory） ----------
+
+    public ObservableCollection<string> RemoteSubdirs { get; } = [];
+
+    [ObservableProperty]
+    private string? _selectedRemoteSubdir;
+
+    [ObservableProperty]
+    private bool _isScanningRemote;
+
+    /// <summary>子目录列表所属的远端根（扫描时的 RemotePath）。</summary>
+    [ObservableProperty]
+    private string _remoteScanRoot = string.Empty;
+
+    [RelayCommand]
+    private async Task ScanRemoteSubdirsAsync()
+    {
+        if (SelectedWorkspace is not { } ws || IsScanningRemote)
+        {
+            return;
+        }
+
+        IsScanningRemote = true;
+        StatusMessage = "扫描远端子目录…";
+
+        try
+        {
+            var dirs = await new RemoteDirectoryBrowser()
+                .ListAsync(ws).ConfigureAwait(true);
+
+            RemoteSubdirs.Clear();
+            foreach (var d in dirs)
+            {
+                RemoteSubdirs.Add(d);
+            }
+
+            RemoteScanRoot = ws.RemotePath;
+
+            // 对齐原版语义：列表为空也是有效信息（远端根下没有子目录）
+            StatusMessage = dirs.Count == 0
+                ? $"{ws.SshHost}:{ws.RemotePath} 下没有子目录"
+                : $"找到 {dirs.Count} 个远端子目录";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"扫描失败：{ex.Message}";
+        }
+        finally
+        {
+            IsScanningRemote = false;
+        }
+    }
+
+    partial void OnSelectedRemoteSubdirChanged(string? value)
+    {
+        // 对齐原版 selectSyncTarget：remotePath = 根 + "/" + 选中名。
+        // 不自动保存 —— 由保存设置按钮持久化，避免扫描浏览误改配置。
+        if (value is null || SelectedWorkspace is not { } ws || RemoteScanRoot.Length == 0)
+        {
+            return;
+        }
+
+        ws.RemotePath = $"{RemoteScanRoot.TrimEnd('/')}/{value}";
+        OnPropertyChanged(nameof(Settings));
+        StatusMessage = $"远端目录已设为 {ws.RemotePath}（保存工作区后生效于会话）";
     }
 
     // ---------- 工作区 ----------
@@ -610,12 +735,23 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// 对齐原版 runClaude(workspace)：先 select 切换当前工作区，再打开 Claude。
+    /// 参数为 null 时用当前选中（托盘按钮场景）。
+    /// </summary>
     [RelayCommand]
-    private async Task OpenClaudeAsync()
+    private async Task OpenClaudeAsync(Workspace? workspace = null)
     {
-        if (SelectedWorkspace is not { } ws)
+        var ws = workspace ?? SelectedWorkspace;
+        if (ws is null)
         {
             return;
+        }
+
+        // 原版语义：从工作区列表启动时先切换当前工作区
+        if (workspace is not null && SelectedWorkspace?.Id != workspace.Id)
+        {
+            SelectedWorkspace = workspace;
         }
 
         StatusMessage = "启动 ttmux…";

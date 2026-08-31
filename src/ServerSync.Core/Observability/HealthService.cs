@@ -1,0 +1,259 @@
+using System.Text.Json;
+using ServerSync.Core.Models;
+using ServerSync.Core.Platform;
+using ServerSync.Core.Scanning;
+
+namespace ServerSync.Core.Observability;
+
+/// <summary>单项体检结果，对应原版 statusDetails 的四行明细。</summary>
+public sealed record HealthCheckItem(
+    string Name,
+    bool Ok,
+    string Detail)
+{
+    /// <summary>原版用 symbolName 信号灯，Windows 版用文本符号。</summary>
+    public string Symbol => Ok ? "●" : "○";
+
+    public string Brush => Ok ? "#1D9E75" : "#B4B2A9";
+}
+
+/// <summary>整体健康度，语义对齐原版 ConnectionHealth（healthy/warning/unavailable）。</summary>
+public enum ConnectionHealth
+{
+    Unknown,
+    Healthy,
+    Warning,
+    Unavailable,
+}
+
+/// <summary>工作区体检结果，对应原版 ClaudeStatus 结构。</summary>
+public sealed record WorkspaceHealth(
+    bool SshOk,
+    bool RemoteDirectoryExists,
+    string AuthOutput,
+    string AuthSummary,
+    ConnectionHealth Health,
+    IReadOnlyList<HealthCheckItem> Items)
+{
+    public string Label => Health switch
+    {
+        ConnectionHealth.Healthy => "就绪",
+        ConnectionHealth.Warning => "需关注",
+        ConnectionHealth.Unavailable => "不可用",
+        _ => "未检查",
+    };
+}
+
+/// <summary>
+/// 工作区健康体检。命令与判定逻辑逐条对齐原版 ClaudeStatusService：
+///   1. SSH 连通：ssh host "echo ok"（BatchMode）
+///   2. 远端目录：ssh host "test -d '<path>'"
+///   3. Claude 登录：ssh host "'<cmd>' auth status"
+/// 原版还有第 4 项 UK 出口 IP —— 已按决策配置化为 CustomCommand，不再硬编码。
+/// </summary>
+public sealed class HealthService(ProcessRunner? runner = null)
+{
+    private readonly ProcessRunner _runner = runner ?? new ProcessRunner();
+
+    public async Task<WorkspaceHealth> CheckAsync(
+        Workspace ws,
+        string? sshPath = null,
+        CancellationToken ct = default)
+    {
+        var ssh = sshPath ?? ToolLocator.FindSsh();
+
+        if (ssh is null)
+        {
+            return new WorkspaceHealth(
+                false, false, "", "Unavailable", ConnectionHealth.Unavailable,
+                [new HealthCheckItem("SSH 连接", false, "未找到 ssh.exe")]);
+        }
+
+        // 原版是串行三连发；改并发提速，结果语义不变
+        var sshTask = RunSsh(ssh, ws, "echo ok", TimeSpan.FromSeconds(10), ct);
+        var dirTask = RunSsh(
+            ssh, ws,
+            $"test -d {RemoteScanner.ShellQuote(ws.RemotePath)}",
+            TimeSpan.FromSeconds(10), ct);
+        var authTask = RunSsh(
+            ssh, ws,
+            $"{RemoteScanner.ShellQuote(ws.ClaudeCommand)} auth status",
+            TimeSpan.FromSeconds(20), ct);
+
+        await Task.WhenAll(sshTask, dirTask, authTask).ConfigureAwait(false);
+
+        var sshResult = sshTask.Result;
+        var dirResult = dirTask.Result;
+        var authResult = authTask.Result;
+
+        // 判定逐条对齐原版 check()：
+        var sshOk = sshResult is { Success: true, StdOut: "ok" };
+        var dirOk = dirResult is { Success: true };
+        var authOutput = authResult?.Combined ?? "";
+        var authLooksOk = authResult is { Success: true } &&
+                          ContainsLoggedIn(authOutput, "true");
+        // 原版 ukExitIP 一项恒为空（我们不做），故 health 判定不含它
+        var health = sshOk && dirOk && authLooksOk
+            ? ConnectionHealth.Healthy
+            : sshOk ? ConnectionHealth.Warning : ConnectionHealth.Unavailable;
+
+        var authSummary = ClaudeAuthSummary(authOutput);
+
+        var items = new List<HealthCheckItem>
+        {
+            new("SSH 连接", sshOk, sshOk ? ws.SshHost : "不可达"),
+            new("远端目录", sshOk && dirOk,
+                !sshOk ? "未检查" : dirOk ? ws.RemotePath : $"缺失 {ws.RemotePath}"),
+            new("Claude 登录", authLooksOk, authSummary),
+        };
+
+        return new WorkspaceHealth(sshOk, dirOk, authOutput, authSummary, health, items);
+    }
+
+    /// <summary>
+    /// Claude 登录摘要。语义逐字对齐原版 claudeAuthSummary：
+    ///   含 "loggedIn": true  → JSON 解析 subscriptionType（非空则 capitalized 括注）
+    ///   含 "loggedIn": false → "Not logged in"
+    ///   其他               → "Unavailable"
+    /// 增强点：原版只匹配带空格的 "loggedIn": true，此处空格有无都认（JSON 序列化两种形式都常见）。
+    /// </summary>
+    public static string ClaudeAuthSummary(string output)
+    {
+        if (!ContainsLoggedIn(output, "true"))
+        {
+            if (ContainsLoggedIn(output, "false"))
+            {
+                return "Not logged in";
+            }
+
+            return "Unavailable";
+        }
+
+        // 原版对整个 output 做 JSONSerialization；远端输出可能带前缀，
+        // 此处提取首个 JSON 对象再解析（比原版更稳，语义一致）
+        var json = ExtractFirstJson(output);
+        if (json is not null)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.TryGetProperty("subscriptionType", out var sub) &&
+                    sub.ValueKind == JsonValueKind.String)
+                {
+                    var value = sub.GetString();
+                    if (!string.IsNullOrEmpty(value))
+                    {
+                        // 原版 .capitalized：首字母大写
+                        return $"Logged in ({char.ToUpperInvariant(value[0])}{value[1..]})";
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // 解析失败按原版兜底返回 "Logged in"
+            }
+        }
+
+        return "Logged in";
+    }
+
+    /// <summary>匹配 "loggedIn": true / "loggedIn":true 两种形式。</summary>
+    private static bool ContainsLoggedIn(string output, string literal) =>
+        output.Contains($"\"loggedIn\": {literal}", StringComparison.Ordinal) ||
+        output.Contains($"\"loggedIn\":{literal}", StringComparison.Ordinal);
+
+    /// <summary>提取文本中首个配平的 { ... } 块。</summary>
+    public static string? ExtractFirstJson(string text)
+    {
+        var start = text.IndexOf('{');
+        if (start < 0)
+        {
+            return null;
+        }
+
+        var depth = 0;
+        for (var i = start; i < text.Length; i++)
+        {
+            switch (text[i])
+            {
+                case '{':
+                    depth++;
+                    break;
+                case '}':
+                    depth--;
+                    if (depth == 0)
+                    {
+                        return text[start..(i + 1)];
+                    }
+
+                    break;
+            }
+        }
+
+        return null;
+    }
+
+    private static async Task<ProcessResult?> RunSsh(
+        string ssh, Workspace ws, string remoteCommand, TimeSpan timeout, CancellationToken ct)
+    {
+        var args = new List<string>
+        {
+            "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=8",
+            "-o", "ServerAliveInterval=30",
+            ws.SshHost,
+            remoteCommand,
+        };
+
+        try
+        {
+            return await new ProcessRunner().RunAsync(ssh, args, timeout, ct: ct)
+                .ConfigureAwait(false);
+        }
+        catch (ProcessException)
+        {
+            return null;
+        }
+    }
+}
+
+/// <summary>
+/// 远端子目录浏览。命令逐字对齐原版 remoteProjectDirectories：
+///   find &lt;root&gt; -mindepth 1 -maxdepth 1 -type d -exec basename {} \; | sort
+/// 原版用于下载前的目标选择（remotePath = 根 + 选中名）；
+/// Windows 版在工作区页提供"扫描远端子目录 → 设为 RemotePath"，同样基于该列表。
+/// </summary>
+public sealed class RemoteDirectoryBrowser(ProcessRunner? runner = null)
+{
+    private readonly ProcessRunner _runner = runner ?? new ProcessRunner();
+
+    public async Task<List<string>> ListAsync(
+        Workspace ws,
+        string? sshPath = null,
+        CancellationToken ct = default)
+    {
+        var ssh = sshPath ?? ToolLocator.FindSsh()
+            ?? throw new InvalidOperationException("未找到 ssh.exe");
+
+        // 原版用 -exec basename {} \;，与 -printf '%f\n' 等价且兼容性更好
+        var cmd =
+            $"find {RemoteScanner.ShellQuote(ws.RemotePath)} " +
+            "-mindepth 1 -maxdepth 1 -type d -exec basename {} \\; | sort";
+
+        var r = await _runner.RunAsync(
+            ssh, ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", ws.SshHost, cmd],
+            TimeSpan.FromSeconds(20), ct: ct).ConfigureAwait(false);
+
+        if (!r.Success)
+        {
+            throw new ProcessException(
+                $"列远端子目录失败：{r.Combined}", r);
+        }
+
+        // 对齐原版：按行拆分，去空白行
+        return r.StdOut.Split('\n')
+            .Select(x => x.Trim().TrimEnd('\r'))
+            .Where(x => x.Length > 0)
+            .ToList();
+    }
+}

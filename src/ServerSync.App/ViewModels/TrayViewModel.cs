@@ -199,6 +199,46 @@ public sealed partial class TrayViewModel : ObservableObject
         SelectedWorkspace ??= Workspaces.FirstOrDefault();
     }
 
+    /// <summary>
+    /// 托盘一键启动 Claude。对齐原版 runClaude：用当前工作区（SelectedWorkspace）。
+    /// TrayViewModel 无工作区配置（属于 MainViewModel），此处从 config.json 读当前工作区。
+    /// </summary>
+    [RelayCommand]
+    private async Task OpenClaudeAsync()
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+
+        // 从持久化配置取当前工作区（托盘与主窗口 VM 独立，不共享实例）
+        var repo = new ServerSync.Core.Persistence.WorkspaceRepository(
+            new ServerSync.Core.Persistence.ConfigStore());
+        var ws = repo.Current;
+        if (ws is null)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            var result = await new ServerSync.Core.Terminal.TtmuxLauncher(TtmuxPath)
+                .OpenClaudeAsync(ws).ConfigureAwait(true);
+            EngineStatus = result.Success
+                ? $"Claude 已在 ttmux 打开（{result.WorkspaceName}）"
+                : $"启动失败：{result.Message}";
+        }
+        catch (Exception ex)
+        {
+            EngineStatus = $"启动失败：{ex.Message}";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
     [RelayCommand]
     private static void Exit() => System.Windows.Application.Current.Shutdown();
 }

@@ -87,6 +87,7 @@
         <Button Content="启动 Claude（ttmux）"
                 HorizontalContentAlignment="Left"
                 BorderThickness="0"
+                Command="{Binding OpenClaudeCommand}"
                 IsEnabled="{Binding IsTtmuxReady}" />
         <Button Content="打开本地目录"
                 HorizontalContentAlignment="Left"

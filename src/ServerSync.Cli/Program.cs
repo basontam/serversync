@@ -6,6 +6,7 @@ using ServerSync.Core.Platform;
 using ServerSync.Core.Safety;
 using ServerSync.Core.Bootstrap;
 using ServerSync.Core.Scanning;
+using ServerSync.Core.Observability;
 using ServerSync.Core.Terminal;
 
 namespace ServerSync.Cli;
@@ -35,6 +36,8 @@ internal static class Program
                 "scan-local" => ScanLocal(args),
                 "scan-remote" => await ScanRemoteAsync(args),
                 "probe" => await ProbeAsync(args),
+                "health" => await HealthAsync(args),
+                "subdirs" => await SubdirsAsync(args),
                 "diff" => await DiffAsync(args),
                 "ttmux" => await TtmuxAsync(args),
                 "bootstrap" => await BootstrapAsync(args),
@@ -644,6 +647,68 @@ internal static class Program
             Console.WriteLine($"\n❌ run_workspace 不可用: {ex.Message}");
             Console.WriteLine("   将走 send_keys 降级路径（v0.7.6 之前版本的预期行为）");
             return 2;
+        }
+    }
+
+    // ---------- health：对齐原版 checkStatus ----------
+
+    private static async Task<int> HealthAsync(string[] args)
+    {
+        if (args.Length < 3)
+        {
+            Console.Error.WriteLine("用法: sscli health <sshHost> <远端目录>");
+            return 1;
+        }
+
+        var ws = new Workspace
+        {
+            Name = "health-cli",
+            SshHost = args[1],
+            RemotePath = args[2],
+            LocalPath = Directory.GetCurrentDirectory(),
+        };
+
+        var health = await new HealthService().CheckAsync(ws);
+        foreach (var item in health.Items)
+        {
+            Console.WriteLine($"  {item.Symbol} {item.Name,-8} {item.Detail}");
+        }
+        Console.WriteLine($"\n整体: {health.Label}  Claude: {health.AuthSummary}");
+        return health.Health == ConnectionHealth.Healthy ? 0 : 2;
+    }
+
+    // ---------- subdirs：对齐原版 remoteProjectDirectories ----------
+
+    private static async Task<int> SubdirsAsync(string[] args)
+    {
+        if (args.Length < 3)
+        {
+            Console.Error.WriteLine("用法: sscli subdirs <sshHost> <远端根目录>");
+            return 1;
+        }
+
+        var ws = new Workspace
+        {
+            Name = "subdirs-cli",
+            SshHost = args[1],
+            RemotePath = args[2],
+            LocalPath = Directory.GetCurrentDirectory(),
+        };
+
+        try
+        {
+            var dirs = await new RemoteDirectoryBrowser().ListAsync(ws);
+            Console.WriteLine($"{ws.SshHost}:{ws.RemotePath} 下 {dirs.Count} 个子目录:");
+            foreach (var d in dirs)
+            {
+                Console.WriteLine($"  {d}");
+            }
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"失败: {ex.Message}");
+            return 1;
         }
     }
 

@@ -98,11 +98,44 @@
           <RowDefinition Height="Auto" />
           <RowDefinition Height="Auto" />
           <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
           <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
+        <!-- 连接体检条（对齐原版 statusSection） -->
+        <Border Grid.Row="0" Background="{StaticResource BgSecondary}"
+                CornerRadius="6" Padding="10,6" Margin="0,0,0,8">
+          <DockPanel>
+            <Button DockPanel.Dock="Right" Content="检查连接"
+                    Command="{Binding CheckConnectionCommand}"
+                    Padding="10,3" FontSize="12"
+                    IsEnabled="{Binding CanOperate}" />
+            <ScrollViewer HorizontalScrollBarVisibility="Hidden"
+                          VerticalScrollBarVisibility="Disabled">
+              <ItemsControl ItemsSource="{Binding HealthItems}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate>
+                    <StackPanel Orientation="Horizontal" />
+                  </ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <TextBlock Margin="0,0,16,0" VerticalAlignment="Center"
+                               FontSize="12" ToolTip="{Binding Detail, Mode=OneWay}">
+                      <Run Text="{Binding Symbol, Mode=OneWay}"
+                           Foreground="{Binding Brush, Mode=OneWay}" />
+                      <Run Text="{Binding Name, Mode=OneWay}"
+                           Foreground="{StaticResource TextMuted}" />
+                    </TextBlock>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </DockPanel>
+        </Border>
+
         <!-- 方向条 -->
-        <Border Grid.Row="0" Background="{StaticResource BgPrimary}"
+        <Border Grid.Row="1" Background="{StaticResource BgPrimary}"
                 BorderBrush="{StaticResource BorderSoft}" BorderThickness="1"
                 CornerRadius="8" Padding="14,12">
           <Grid>
@@ -145,7 +178,7 @@
         </Border>
 
         <!-- 模式说明 -->
-        <StackPanel Grid.Row="1" Margin="2,10,2,0">
+        <StackPanel Grid.Row="2" Margin="2,10,2,0">
           <TextBlock Text="{Binding ModeDescription}" FontSize="12" />
           <TextBlock Text="{Binding ProtectionHint}" FontSize="11"
                      Foreground="{StaticResource TextMuted}" Margin="0,2,0,0"
@@ -153,7 +186,7 @@
         </StackPanel>
 
         <!-- 安全告警条 -->
-        <Border Grid.Row="2" Margin="0,12,0,0" Padding="12,10"
+        <Border Grid.Row="3" Margin="0,12,0,0" Padding="12,10"
                 Background="#FCEBEB" CornerRadius="6"
                 Visibility="{Binding ActiveHalt,
                              Converter={StaticResource NullToVisibility}}">
@@ -180,7 +213,7 @@
         </Border>
 
         <!-- 统计与操作 -->
-        <Grid Grid.Row="3" Margin="0,14,0,10">
+        <Grid Grid.Row="4" Margin="0,14,0,10">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" />
             <ColumnDefinition Width="Auto" />
@@ -200,7 +233,7 @@
         </Grid>
 
         <!-- 冲突 + 差异列表 -->
-        <Grid Grid.Row="4">
+        <Grid Grid.Row="5">
           <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -345,6 +378,25 @@
                     Command="{Binding ImportSshHostsCommand}" />
           </StackPanel>
 
+          <!-- 远端子目录（对齐原版 selectSyncTarget 的远端目录选择） -->
+          <Border Background="{StaticResource BgSecondary}"
+                  CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
+            <StackPanel>
+              <Grid Margin="0,0,0,6">
+                <TextBlock Text="远端子目录" FontWeight="Medium" VerticalAlignment="Center" />
+                <Button Content="扫描" HorizontalAlignment="Right" Padding="10,2" FontSize="12"
+                        Command="{Binding ScanRemoteSubdirsCommand}"
+                        IsEnabled="{Binding CanOperate}" />
+              </Grid>
+              <TextBlock FontSize="11" Foreground="{StaticResource TextMuted}"
+                         TextWrapping="Wrap"
+                         Text="扫描远端根目录下的一级子目录，选择后 RemotePath 设为 根/子目录（保存工作区后生效）" />
+              <ComboBox Margin="0,8,0,0"
+                        ItemsSource="{Binding RemoteSubdirs}"
+                        SelectedItem="{Binding SelectedRemoteSubdir}" />
+            </StackPanel>
+          </Border>
+
           <ItemsControl ItemsSource="{Binding Workspaces}">
             <ItemsControl.ItemTemplate>
               <DataTemplate>
@@ -366,6 +418,11 @@
                       <Run Text="模式 " /><Run Text="{Binding Options.WorkMode, Mode=OneWay}" />
                       <Run Text="　tmux 会话 " /><Run Text="{Binding RemoteSessionId, Mode=OneWay}" />
                     </TextBlock>
+                    <Button Content="启动 Claude（ttmux）" Margin="0,8,0,0" Padding="10,4"
+                            FontSize="12" HorizontalAlignment="Left"
+                            Command="{Binding DataContext.OpenClaudeCommand,
+                                      RelativeSource={RelativeSource AncestorType=Window}}"
+                            CommandParameter="{Binding}" />
                   </StackPanel>
                 </Border>
               </DataTemplate>
