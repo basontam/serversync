@@ -52,6 +52,18 @@ public class DiffScannerTests
     }
 
     [Fact]
+    public void Merge_BothAddedSameContent_DifferentMtimeIsSkippedWhenHashesMatch()
+    {
+        var local = F("a.txt", 100, T0) with { Hash = [1, 2, 3] };
+        var remote = F("a.txt", 100, T0 + 60_000) with { Hash = [1, 2, 3] };
+
+        var plan = Scanner.PlanMerge(Map(), Map(local), Map(remote));
+
+        plan.Changes.Should().BeEmpty();
+        plan.Conflicts.Should().BeEmpty();
+    }
+
+    [Fact]
     public void Merge_BothAddedDifferent_IsConflict()
     {
         var plan = Scanner.PlanMerge(
@@ -60,6 +72,23 @@ public class DiffScannerTests
         plan.Conflicts.Should().ContainSingle();
         plan.Conflicts[0].Kind.Should().Be(ConflictKind.BothAdded);
         plan.CanExecute.Should().BeFalse();   // 未裁决冲突阻止执行
+    }
+
+    [Fact]
+    public void Merge_DifferentVersionedFilenamesAreIndependentPaths()
+    {
+        var oldVersion = F("deck/示例演示_v23.pptx", 100, T0);
+        var newVersion = F("deck/示例演示_v24.pptx", 200, T0 + 1000);
+
+        var plan = Scanner.PlanMerge(
+            Map(oldVersion),
+            Map(oldVersion, newVersion),
+            Map(oldVersion));
+
+        plan.Changes.Should().ContainSingle();
+        plan.Changes[0].Kind.Should().Be(ChangeKind.Add);
+        plan.Changes[0].Path.Should().Be(newVersion.Path);
+        plan.Changes.Should().NotContain(change => change.Kind == ChangeKind.Delete);
     }
 
     [Fact]
@@ -138,6 +167,7 @@ public class DiffScannerTests
         plan.Changes.Should().ContainSingle();
         plan.Changes[0].Kind.Should().Be(ChangeKind.Modify);
         plan.Changes[0].Flow.Should().Be(ChangeFlow.LocalToRemote);
+        plan.Changes[0].RequiresTargetReset.Should().BeFalse();
     }
 
     [Fact]
@@ -148,6 +178,7 @@ public class DiffScannerTests
             baseline, Map(F("a.txt", 100)), Map(F("a.txt", 150)));
 
         plan.Changes[0].Flow.Should().Be(ChangeFlow.RemoteToLocal);
+        plan.Changes[0].RequiresTargetReset.Should().BeFalse();
     }
 
     [Fact]
@@ -156,6 +187,19 @@ public class DiffScannerTests
         var baseline = Map(F("a.txt", 100));
         var same = F("a.txt", 200, T0 + 5000);
         var plan = Scanner.PlanMerge(baseline, Map(same), Map(same));
+
+        plan.Changes.Should().BeEmpty();
+        plan.Conflicts.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Merge_BothModifiedSameContent_DifferentMtimeIsSkippedWhenHashesMatch()
+    {
+        var baseline = F("a.txt", 100, T0) with { Hash = [0] };
+        var local = F("a.txt", 200, T0 + 5_000) with { Hash = [1, 2, 3] };
+        var remote = F("a.txt", 200, T0 + 60_000) with { Hash = [1, 2, 3] };
+
+        var plan = Scanner.PlanMerge(Map(baseline), Map(local), Map(remote));
 
         plan.Changes.Should().BeEmpty();
         plan.Conflicts.Should().BeEmpty();
@@ -172,6 +216,38 @@ public class DiffScannerTests
         plan.Conflicts[0].Kind.Should().Be(ConflictKind.BothModified);
     }
 
+    [Fact]
+    public void Merge_BothModified_LocalNewestWinsAgainstBaseline()
+    {
+        var baseline = Map(F("a.txt", 100, T0));
+        var local = F("a.txt", 200, T0 + 5_000);
+        var remote = F("a.txt", 300, T0 + 2_000);
+
+        var plan = Scanner.PlanMerge(baseline, Map(local), Map(remote));
+
+        plan.Changes.Should().ContainSingle();
+        plan.Changes[0].Kind.Should().Be(ChangeKind.Modify);
+        plan.Changes[0].Flow.Should().Be(ChangeFlow.LocalToRemote);
+        plan.Changes[0].RequiresTargetReset.Should().BeTrue();
+        plan.Conflicts.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Merge_BothModified_RemoteNewestWinsAgainstBaseline()
+    {
+        var baseline = Map(F("a.txt", 100, T0));
+        var local = F("a.txt", 200, T0 + 2_000);
+        var remote = F("a.txt", 300, T0 + 5_000);
+
+        var plan = Scanner.PlanMerge(baseline, Map(local), Map(remote));
+
+        plan.Changes.Should().ContainSingle();
+        plan.Changes[0].Kind.Should().Be(ChangeKind.Modify);
+        plan.Changes[0].Flow.Should().Be(ChangeFlow.RemoteToLocal);
+        plan.Changes[0].RequiresTargetReset.Should().BeTrue();
+        plan.Conflicts.Should().BeEmpty();
+    }
+
     // ================= 相等判定：基线精确 vs 跨端容差 =================
 
     [Fact]
@@ -182,6 +258,15 @@ public class DiffScannerTests
         var current = F("a.txt", 100, T0 + 500);   // 差 0.5 秒
 
         Scanner.EqualToBaseline(current, baseline).Should().BeFalse();
+    }
+
+    [Fact]
+    public void EqualToBaseline_UsesMatchingHashBeforeMtime()
+    {
+        var baseline = F("a.txt", 100, T0) with { Hash = [7, 8] };
+        var current = F("a.txt", 100, T0 + 60_000) with { Hash = [7, 8] };
+
+        Scanner.EqualToBaseline(current, baseline).Should().BeTrue();
     }
 
     [Fact]

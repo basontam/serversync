@@ -520,9 +520,9 @@ static string[] BuildCreateArgs(Workspace ws, WorkMode mode)
 
     // 同步模式
     args.AddRange(mode switch {
-        WorkMode.Realtime => new[]{ "--sync-mode", "two-way-safe" },
-        WorkMode.Manual   => new[]{ "--sync-mode", "two-way-safe" },
-        WorkMode.Mirror   => new[]{ "--sync-mode", "one-way-replica" },
+        WorkMode.Realtime => new[]{ "--mode", "two-way-safe" },
+        WorkMode.Manual   => new[]{ "--mode", "two-way-safe" },
+        WorkMode.Mirror   => new[]{ "--mode", "one-way-replica" },
     });
 
     // 监听模式：实时用 portable，手动/镜像用 no-watch（靠 flush 触发）

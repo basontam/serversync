@@ -14,7 +14,8 @@ internal enum Presence
 /// 三方比较（基线 / 本地 / 远端）。
 ///
 /// 用于手动与镜像模式的【事前预览】，以及实时模式基线快照的差异计算。
-/// 实际传输由 Mutagen 负责，本类不做传输。
+/// 普通新增/修改的传输由 Mutagen 负责；计划确认的删除项，以及按最新 mtime
+/// 决定源端时需要移走的目标旧文件，由应用在刷新前先落实。
 ///
 /// 实现要点（均为自审修订项）：
 ///   1. 参数名不能叫 base —— 那是 C# 关键字
@@ -215,6 +216,31 @@ public sealed class DiffScanner(SyncOptions? options = null)
                     return;   // 两端改成了一样
                 }
 
+                // 两端都相对共同基线发生变化时，最后修改时间较新的一端胜出。
+                // Entry.MtimeMs 是文件系统的最后修改时间，不是创建时间；
+                // 跨端无法稳定取得创建时间，因此不能把创建时间作为一致性依据。
+                if (l.MtimeMs > r.MtimeMs)
+                {
+                    changes.Add(Make(
+                        ChangeKind.Modify,
+                        ChangeFlow.LocalToRemote,
+                        l,
+                        r,
+                        requiresTargetReset: true));
+                    return;
+                }
+
+                if (r.MtimeMs > l.MtimeMs)
+                {
+                    changes.Add(Make(
+                        ChangeKind.Modify,
+                        ChangeFlow.RemoteToLocal,
+                        r,
+                        l,
+                        requiresTargetReset: true));
+                    return;
+                }
+
                 conflicts.Add(new ConflictItem
                 {
                     Path = path,
@@ -244,14 +270,27 @@ public sealed class DiffScanner(SyncOptions? options = null)
             return true;
         }
 
-        if (current.Size != baseline.Size || current.MtimeMs != baseline.MtimeMs)
+        if (current.Size != baseline.Size)
+        {
+            return false;
+        }
+
+        // 有双方哈希时，内容身份优先于文件系统时间。远端传输、解压或
+        // 不同文件系统精度都可能改写 mtime，但不会改变内容哈希。
+        if (current.Hash is not null && baseline.Hash is not null)
+        {
+            return HashEqual(current.Hash, baseline.Hash);
+        }
+
+        if (current.MtimeMs != baseline.MtimeMs)
         {
             return false;
         }
 
         if (_options.Checksum == ChecksumPolicy.Always)
         {
-            return HashEqual(current.Hash, baseline.Hash);
+            // Always 模式没有拿到双方哈希时不能宣称内容相同。
+            return false;
         }
 
         return true;
@@ -278,11 +317,13 @@ public sealed class DiffScanner(SyncOptions? options = null)
             return false;
         }
 
-        // 小体积关键文件强制走 hash —— mtime+size 无法检测所有修改
-        // （git checkout 后 touch、构建工具保留时间戳等）
-        if (MustHash(a) && a.Hash is not null && b.Hash is not null)
+        // 只要一端已经提供哈希，就必须要求另一端也提供并比较；
+        // 不能用“缺少哈希时直接当作相等”掩盖校验失败。
+        if (a.Hash is not null || b.Hash is not null)
         {
-            return HashEqual(a.Hash, b.Hash);
+            return a.Hash is not null &&
+                   b.Hash is not null &&
+                   HashEqual(a.Hash, b.Hash);
         }
 
         if (Math.Abs(a.MtimeMs - b.MtimeMs) > ModifyWindowMs)
@@ -293,8 +334,8 @@ public sealed class DiffScanner(SyncOptions? options = null)
         return _options.Checksum switch
         {
             ChecksumPolicy.SizeAndTime => true,
-            ChecksumPolicy.Checksum => a.Hash is null || b.Hash is null || HashEqual(a.Hash, b.Hash),
-            ChecksumPolicy.Always => HashEqual(a.Hash, b.Hash),
+            ChecksumPolicy.Checksum => true,
+            ChecksumPolicy.Always => false,
             _ => true,
         };
     }
@@ -346,7 +387,11 @@ public sealed class DiffScanner(SyncOptions? options = null)
     }
 
     private static FileChange Make(
-        ChangeKind kind, ChangeFlow flow, Entry source, Entry? target) =>
+        ChangeKind kind,
+        ChangeFlow flow,
+        Entry source,
+        Entry? target,
+        bool requiresTargetReset = false) =>
         new(
             Kind: kind,
             Flow: flow,
@@ -357,7 +402,10 @@ public sealed class DiffScanner(SyncOptions? options = null)
             SourceMtime: DateTimeOffset.FromUnixTimeMilliseconds(source.MtimeMs),
             TargetMtime: target is null
                 ? null
-                : DateTimeOffset.FromUnixTimeMilliseconds(target.MtimeMs));
+                : DateTimeOffset.FromUnixTimeMilliseconds(target.MtimeMs))
+        {
+            RequiresTargetReset = requiresTargetReset,
+        };
 }
 
 /// <summary>

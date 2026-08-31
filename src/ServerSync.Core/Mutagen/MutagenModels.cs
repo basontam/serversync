@@ -79,10 +79,32 @@ public sealed class MutagenSession
     public bool IsHalted => !Paused && !string.IsNullOrEmpty(LastError);
 
     [JsonIgnore]
-    public bool HasConflicts => Conflicts is { Count: > 0 };
+    public bool HasConflicts => Conflicts is { Count: > 0 } || ExcludedConflicts > 0;
 
     [JsonIgnore]
     public int ConflictCount => (Conflicts?.Count ?? 0) + (int)ExcludedConflicts;
+
+    /// <summary>
+    /// 实时同步会话是否已经稳定到可以复用其快照状态。
+    ///
+    /// 只有满足全部条件时，应用才可以跳过一次重复的 SSH 全量扫描：
+    /// Mutagen 已完成至少一个周期、两端已连接且扫描完成、没有冲突/问题，
+    /// 并且两端的文件统计一致。任何不确定状态都返回 false，由调用方执行完整扫描。
+    /// </summary>
+    [JsonIgnore]
+    public bool CanReuseForReadOnlyScan =>
+        !Paused &&
+        Status == MutagenModes.Status.Watching &&
+        !IsHalted &&
+        SuccessfulCycles > 0 &&
+        string.Equals(Mode, MutagenModes.TwoWaySafe, StringComparison.Ordinal) &&
+        !HasConflicts &&
+        Alpha.Connected && Alpha.Scanned &&
+        Beta.Connected && Beta.Scanned &&
+        !Alpha.HasProblems && !Beta.HasProblems &&
+        Alpha.StagingProgress is null && Beta.StagingProgress is null &&
+        Alpha.Files == Beta.Files &&
+        Alpha.TotalFileSize == Beta.TotalFileSize;
 
     /// <summary>从 label 中取出 ServerSync 工作区 Id。</summary>
     public Guid? GetWorkspaceId()
@@ -157,7 +179,10 @@ public sealed class MutagenEndpoint
 
     [JsonIgnore]
     public bool HasProblems =>
-        ScanProblems is { Count: > 0 } || TransitionProblems is { Count: > 0 };
+        ScanProblems is { Count: > 0 } ||
+        TransitionProblems is { Count: > 0 } ||
+        ExcludedScanProblems > 0 ||
+        ExcludedTransitionProblems > 0;
 }
 
 public sealed class MutagenProblem

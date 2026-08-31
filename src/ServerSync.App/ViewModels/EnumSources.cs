@@ -37,12 +37,16 @@ public static class EnumSources
         [ArchiveFormat.Auto, ArchiveFormat.TarGz, ArchiveFormat.TarZst,
          ArchiveFormat.Zip, ArchiveFormat.SevenZip];
 
-    public static IReadOnlyList<ConflictResolution> Resolutions { get; } =
+    public static IReadOnlyList<ConflictResolutionOption> Resolutions { get; } =
     [
-        ConflictResolution.Unresolved,
-        ConflictResolution.KeepLocal,
-        ConflictResolution.KeepRemote,
-        ConflictResolution.KeepBoth,
-        ConflictResolution.Skip,
+        new(ConflictResolution.Unresolved, "请选择", "先选择保留哪一端；未选择时不能执行"),
+        new(ConflictResolution.KeepLocal, "用本地覆盖远端", "执行后以本地文件为准，覆盖远端对应路径"),
+        new(ConflictResolution.KeepRemote, "用远端覆盖本地", "执行后以远端文件为准，覆盖本地对应路径"),
     ];
 }
+
+/// <summary>冲突下拉框的用户可读选项，避免直接把英文枚举显示给用户。</summary>
+public sealed record ConflictResolutionOption(
+    ConflictResolution Value,
+    string Label,
+    string Description);

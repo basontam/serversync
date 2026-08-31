@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using ServerSync.Core.Models;
 using ServerSync.Core.Platform;
 using ServerSync.Core.Safety;
@@ -11,7 +12,7 @@ namespace ServerSync.Core.Scanning;
 ///   1. 类型是 `EnumerationOptions`，不是 AlphaFS 的 DirectoryEnumerationOptions
 ///   2. `AttributesToSkip` 默认值是 Hidden|System，必须显式覆盖 ——
 ///      否则 .env / .gitignore 在 Windows 上常被标记隐藏而被静默漏掉
-///   3. EnumerateFiles 不返回空目录，必须单独枚举目录
+///   3. 用 FileSystemEntries 单次遍历同时保留空目录，并可在排除目录处剪枝
 /// </summary>
 public sealed class LocalScanner
 {
@@ -19,7 +20,8 @@ public sealed class LocalScanner
         string localRoot,
         IReadOnlyList<string>? excludeRules = null,
         bool longPathsEnabled = false,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Action<ScanProgress>? progress = null)
     {
         if (!Directory.Exists(localRoot))
         {
@@ -28,7 +30,9 @@ public sealed class LocalScanner
 
         var options = new EnumerationOptions
         {
-            RecurseSubdirectories = true,
+            // 下面由 pending 栈控制逐层遍历；这里必须关闭递归，
+            // 否则每处理一个子目录都会再次枚举它的整棵子树。
+            RecurseSubdirectories = false,
             IgnoreInaccessible = true,      // 必须开：遇到无权限目录不抛异常
             // 只跳过 junction/symlink。刻意【不含 Hidden】——
             // 点开头的配置文件在 Windows 上常被标隐藏，业务上必须同步。
@@ -46,82 +50,152 @@ public sealed class LocalScanner
         var skipped = new List<string>();
         var invalid = new List<(string Path, PathIssue Issue)>();
 
-        // ---- 目录（含空目录，EnumerateFiles 拿不到）----
-        foreach (var dir in SafeEnumerate(() =>
-                     Directory.EnumerateDirectories(localRoot, "*", options)))
+        // 单次遍历同时拿目录和文件，并在发现排除目录时直接剪枝。
+        // 原实现分别递归 EnumerateDirectories/EnumerateFiles，导致大型
+        // node_modules、.git 等排除目录被完整走两遍，这是扫描慢的主要来源。
+        var pending = new Stack<string>();
+        pending.Push(localRoot);
+        var scanned = 0;
+        var lastReported = 0;
+
+        while (pending.Count > 0)
         {
             ct.ThrowIfCancellationRequested();
+            var currentDirectory = pending.Pop();
 
-            var rel = TryRelative(localRoot, dir);
-            if (rel is null || IsExcluded(rel, rules))
+            foreach (var path in SafeEnumerate(() =>
+                         Directory.EnumerateFileSystemEntries(currentDirectory, "*", options)))
             {
-                continue;
-            }
+                ct.ThrowIfCancellationRequested();
 
-            var issue = WinPath.Validate(rel, localRoot, longPathsEnabled);
-            if (issue is not null)
-            {
-                invalid.Add((rel, issue.Value));
-                continue;
-            }
+                var rel = TryRelative(localRoot, path);
+                if (rel is null || IsExcluded(rel, rules))
+                {
+                    // 目录排除也在这里剪枝：不把它加入 pending，避免继续扫描整棵子树。
+                    continue;
+                }
 
-            try
-            {
-                var info = new DirectoryInfo(dir);
-                entries[rel] = new Entry(
-                    Path: rel,
-                    IsDir: true,
-                    Size: 0,
-                    MtimeMs: ToUnixMs(info.LastWriteTimeUtc),
-                    UnixMode: TryGetUnixMode(dir),
-                    IsSymlink: info.LinkTarget is not null,
-                    LinkTarget: info.LinkTarget);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                skipped.Add(rel);
+                var issue = WinPath.Validate(rel, localRoot, longPathsEnabled);
+                if (issue is not null)
+                {
+                    invalid.Add((rel, issue.Value));
+                    continue;
+                }
+
+                try
+                {
+                    var attributes = File.GetAttributes(path);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        // 与 EnumerationOptions 保持一致：不跟随 junction/symlink。
+                        continue;
+                    }
+
+                    var isDir = (attributes & FileAttributes.Directory) != 0;
+                    FileSystemInfo info = isDir
+                        ? new DirectoryInfo(path)
+                        : new FileInfo(path);
+
+                    entries[rel] = new Entry(
+                        Path: rel,
+                        IsDir: isDir,
+                        Size: isDir ? 0 : ((FileInfo)info).Length,
+                        MtimeMs: ToUnixMs(info.LastWriteTimeUtc),
+                        UnixMode: TryGetUnixMode(path),
+                        IsSymlink: info.LinkTarget is not null,
+                        LinkTarget: info.LinkTarget);
+
+                    scanned++;
+                    if (progress is not null &&
+                        (scanned == 1 || scanned % 100 == 0))
+                    {
+                        progress(new ScanProgress(scanned));
+                        lastReported = scanned;
+                    }
+
+                    if (isDir)
+                    {
+                        pending.Push(path);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // 文件被占用或无权限 —— 记入清单，不中断整体
+                    skipped.Add(rel);
+                }
             }
         }
 
-        // ---- 文件 ----
-        foreach (var file in SafeEnumerate(() =>
-                     Directory.EnumerateFiles(localRoot, "*", options)))
+        if (progress is not null && lastReported != scanned)
         {
-            ct.ThrowIfCancellationRequested();
-
-            var rel = TryRelative(localRoot, file);
-            if (rel is null || IsExcluded(rel, rules))
-            {
-                continue;
-            }
-
-            var issue = WinPath.Validate(rel, localRoot, longPathsEnabled);
-            if (issue is not null)
-            {
-                invalid.Add((rel, issue.Value));
-                continue;
-            }
-
-            try
-            {
-                var info = new FileInfo(file);
-                entries[rel] = new Entry(
-                    Path: rel,
-                    IsDir: false,
-                    Size: info.Length,
-                    MtimeMs: ToUnixMs(info.LastWriteTimeUtc),
-                    UnixMode: TryGetUnixMode(file),
-                    IsSymlink: info.LinkTarget is not null,
-                    LinkTarget: info.LinkTarget);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // 文件被占用或无权限 —— 记入清单，不中断整体
-                skipped.Add(rel);
-            }
+            progress(new ScanProgress(scanned));
         }
 
         return new LocalScanResult(entries, RootExists: true, skipped, invalid);
+    }
+
+    /// <summary>
+    /// 对指定的本地文件顺序读取 SHA-256。
+    /// 调用方先用元数据筛选路径，因此这里不会无条件重读整个工作区；
+    /// 顺序读取和单线程执行也能避免在同步目录位于机械盘时制造额外压力。
+    /// </summary>
+    public static ContentHashResult HashEntries(
+        string localRoot,
+        IReadOnlyDictionary<string, Entry> entries,
+        IEnumerable<string> paths,
+        CancellationToken ct = default,
+        Action<ScanProgress>? progress = null)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        ArgumentNullException.ThrowIfNull(paths);
+
+        var hashes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        var failed = new List<string>();
+        var count = 0;
+
+        foreach (var path in paths.Distinct(StringComparer.Ordinal))
+        {
+            ct.ThrowIfCancellationRequested();
+
+            if (!entries.TryGetValue(path, out var entry) ||
+                entry.IsDir || entry.IsSymlink)
+            {
+                continue;
+            }
+
+            try
+            {
+                var fullPath = WinPath.ToLocal(localRoot, path);
+                using var stream = new FileStream(
+                    fullPath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete,
+                    bufferSize: 1024 * 1024,
+                    options: FileOptions.SequentialScan);
+
+                hashes[path] = SHA256.HashData(stream);
+                count++;
+                if (progress is not null && (count == 1 || count % 100 == 0))
+                {
+                    progress(new ScanProgress(count));
+                }
+            }
+            catch (Exception ex) when (
+                ex is FileNotFoundException or DirectoryNotFoundException or
+                IOException or UnauthorizedAccessException)
+            {
+                // 文件可能在元数据扫描后被移动或删除；交给后续差异计算重新判断。
+                failed.Add(path);
+            }
+        }
+
+        if (progress is not null && count > 0 && count % 100 != 0)
+        {
+            progress(new ScanProgress(count));
+        }
+
+        return new ContentHashResult(hashes, failed);
     }
 
     /// <summary>
@@ -230,7 +304,9 @@ public sealed class LocalScanner
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                continue;
+                // 枚举器在权限变化或目录被删除时可能在 MoveNext 抛异常。
+                // 继续调用同一个枚举器会形成无休止的紧循环，必须结束当前目录。
+                break;
             }
 
             yield return current;
@@ -260,6 +336,9 @@ public sealed class LocalScanner
         }
     }
 }
+
+/// <summary>目录扫描的轻量进度，不携带文件内容。</summary>
+public sealed record ScanProgress(int EntryCount);
 
 public sealed record LocalScanResult(
     Dictionary<string, Entry> Entries,

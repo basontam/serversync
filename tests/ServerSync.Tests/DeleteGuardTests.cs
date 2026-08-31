@@ -232,7 +232,7 @@ public class MutagenBridgeArgsTests
     {
         var args = MutagenBridge.BuildCreateArgs(Ws(), WorkMode.Realtime);
 
-        args.Should().ContainInOrder("--sync-mode", "two-way-safe");
+        args.Should().ContainInOrder("--mode", "two-way-safe");
         args.Should().ContainInOrder("--watch-mode", "portable");
     }
 
@@ -241,7 +241,7 @@ public class MutagenBridgeArgsTests
     {
         var args = MutagenBridge.BuildCreateArgs(Ws(), WorkMode.Manual);
 
-        args.Should().ContainInOrder("--sync-mode", "two-way-safe");
+        args.Should().ContainInOrder("--mode", "two-way-safe");
         args.Should().ContainInOrder("--watch-mode", "no-watch");
     }
 
@@ -250,7 +250,7 @@ public class MutagenBridgeArgsTests
     {
         var args = MutagenBridge.BuildCreateArgs(Ws(), WorkMode.Mirror);
 
-        args.Should().ContainInOrder("--sync-mode", "one-way-replica");
+        args.Should().ContainInOrder("--mode", "one-way-replica");
         args.Should().ContainInOrder("--watch-mode", "no-watch");
     }
 

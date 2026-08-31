@@ -147,7 +147,7 @@ public sealed class MutagenBridge(string mutagenPath, ProcessRunner? runner = nu
         };
 
         // 同步模式
-        args.Add("--sync-mode");
+        args.Add("--mode");
         args.Add(mode == WorkMode.Mirror ? "one-way-replica" : "two-way-safe");
 
         // 监听模式：实时用 portable，手动/镜像用 no-watch（靠 flush 触发）

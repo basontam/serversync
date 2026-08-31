@@ -76,6 +76,19 @@ public class RemoteScannerTests
         RemoteScanner.ParseFindOutput("f\t10\t1700000000.0\t644\t\t./a.txt\r\n")
             .Should().ContainKey("a.txt");
 
+    [Fact]
+    public void ParseHashOutput_HandlesSha256sumAndShasumFormat()
+    {
+        var first = new string('a', 64);
+        var second = new string('b', 64);
+        var hashes = RemoteScanner.ParseHashOutput(
+            $"{first} *./src/a.txt\n{second}  ./src/b.txt\n");
+
+        hashes.Should().HaveCount(2);
+        hashes["src/a.txt"].Should().Equal(Convert.FromHexString(first));
+        hashes["src/b.txt"].Should().Equal(Convert.FromHexString(second));
+    }
+
     // ---------- 时间戳解析 ----------
 
     [Theory]
@@ -100,6 +113,7 @@ public class RemoteScannerTests
     {
         var cmd = RemoteScanner.BuildFindCommand("/opt/ws", null);
 
+        cmd.Should().Contain("find . -xdev -mindepth 1");
         cmd.Should().Contain(".serversync-trash");
         cmd.Should().Contain(".serversync-tmp-*");
         cmd.Should().Contain("-prune");
@@ -127,6 +141,20 @@ public class RemoteScannerTests
         cmd.Should().Contain("-type f");
         cmd.Should().Contain("-type d");     // 空目录必须枚举
         cmd.Should().Contain("-type l");     // 软链
+    }
+
+    [Fact]
+    public void BuildHashCommand_QuotesRootAndRelativePaths()
+    {
+        var cmd = RemoteScanner.BuildHashCommand(
+            "/opt/my ws",
+            ["a file.txt", "it's.txt"]);
+
+        cmd.Should().Contain("cd '/opt/my ws'");
+        cmd.Should().Contain("'a file.txt'");
+        cmd.Should().Contain("'it'\\''s.txt'");
+        cmd.Should().Contain("sha256sum");
+        cmd.Should().Contain("shasum");
     }
 
     [Fact]
@@ -311,6 +339,26 @@ public class LocalScannerTests : IDisposable
     }
 
     [Fact]
+    public void Scan_ReportsFinalEntryCountAfterPrunedTraversal()
+    {
+        Write("keep.txt");
+        Write("keep/sub/file.txt");
+        Write("node_modules/pkg/index.js");
+        MakeDir("empty");
+        var reports = new List<int>();
+
+        var result = _scanner.Scan(
+            _root,
+            ["node_modules"],
+            progress: p => reports.Add(p.EntryCount));
+
+        reports.Should().NotBeEmpty();
+        reports[^1].Should().Be(result.Entries.Count);
+        result.Entries.Keys.Should().NotContain(k =>
+            k.StartsWith("node_modules", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Scan_AlwaysExcludesBuiltIns()
     {
         // 回收站与临时目录在同步根内部，不排除会被双向同步导致无限膨胀
@@ -417,6 +465,20 @@ public class LocalScannerTests : IDisposable
         plan.Changes.Should().Contain(c => c.Path == "a.txt" && c.Flow == ChangeFlow.LocalToRemote);
         plan.Changes.Should().Contain(c => c.Path == "b.txt" && c.Flow == ChangeFlow.RemoteToLocal);
     }
+
+    [Fact]
+    public void HashEntries_ComputesSha256ForSelectedFiles()
+    {
+        Write("hash.txt", "hello");
+        var scan = _scanner.Scan(_root);
+
+        var result = LocalScanner.HashEntries(_root, scan.Entries, ["hash.txt"]);
+
+        result.FailedPaths.Should().BeEmpty();
+        result.Hashes["hash.txt"]
+            .Should().Equal(Convert.FromHexString(
+                "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"));
+    }
 }
 
 public class TtmuxLauncherTests
@@ -431,12 +493,16 @@ public class TtmuxLauncherTests
     };
 
     [Fact]
-    public void BuildRemoteCommand_UsesTmuxNewSessionAttach()
+    public void BuildRemoteCommand_ReusesExistingSessionWithoutDroppingResumeCommand()
     {
         var cmd = TtmuxLauncher.BuildRemoteCommand(Ws());
 
-        // -A 保证断线重连时 attach 回原会话，Claude 上下文不丢
-        cmd.Should().Contain("tmux new-session -A -s");
+        // 已有 tmux 会话时，new-session -A 会静默忽略后面的 Claude 命令；
+        // 现在只在旧 pane 是 shell 时重发恢复命令，否则直接 attach。
+        cmd.Should().Contain("tmux has-session -t");
+        cmd.Should().Contain("tmux send-keys");
+        cmd.Should().Contain("tmux attach-session -t");
+        cmd.Should().Contain("tmux new-session -s");
         cmd.Should().Contain("ssh -t");
         cmd.Should().Contain("mkdir -p");
     }
@@ -444,9 +510,10 @@ public class TtmuxLauncherTests
     [Fact]
     public void BuildRemoteCommand_QuotesPathsWithSpaces()
     {
-        // 新版用 -c '<RemotePath>/claude'，断言路径含 RemotePath + claude 子目录
+        // RemotePath 既是同步根也是 Claude 工作目录，且外层命令必须适配 PowerShell。
         var cmd = TtmuxLauncher.BuildRemoteCommand(Ws());
-        cmd.Should().Contain("my project/claude");
+        cmd.Should().Contain("mkdir -p ''/opt/ws/my project''");
+        cmd.Should().Contain("-c ''/opt/ws/my project''");
     }
 
     [Fact]
@@ -457,10 +524,10 @@ public class TtmuxLauncherTests
 
         var cmd = TtmuxLauncher.BuildRemoteCommand(ws);
 
-        // 双层嵌套引用：远端命令整体被再引一次，故单引号被转义两遍 —— 这是正确行为。
-        // 断言不写死转义结果，而验证「裸引号不残留」这个语义。
+        // 远端命令的 POSIX 引号再经过一层 PowerShell 引号，不能直接把 POSIX
+        // 的 POSIX 单引号转义序列当作 PowerShell 语法。
         cmd.Should().NotContain("/opt/it's ");
-        cmd.Should().Contain(@"'\''");
+        cmd.Should().Contain("/opt/it");
         cmd.Should().StartWith("ssh -t 'example-host' '");
 
         // 单层引用的正确性单独验证
@@ -468,14 +535,14 @@ public class TtmuxLauncherTests
     }
 
     [Fact]
-    public void BuildRemoteCommand_UsesClaudeSubdirectoryAsTmuxCwd()
+    public void BuildRemoteCommand_UsesRemotePathAsTmuxCwd()
     {
-        // 远端根 /opt/ws/demo，ClaudeWorkingDir 默认 "claude" → 工作目录 = /opt/ws/demo/claude
+        // 未配置子目录时直接使用 RemotePath，不能隐式追加 /claude。
         var cmd = TtmuxLauncher.BuildRemoteCommand(Ws());
-        cmd.Should().Contain("claude");
         cmd.Should().Contain("-c");
         cmd.Should().Contain("mkdir -p");
-        cmd.Should().NotContain("-c '/opt/ws/my project' &&");
+        cmd.Should().Contain("-c ''/opt/ws/my project''");
+        cmd.Should().NotContain("/opt/ws/my project/claude");
     }
 
     [Fact]
@@ -497,18 +564,51 @@ public class TtmuxLauncherTests
     }
 
     [Fact]
-    public void BuildRemoteCommand_DefaultMatchesOriginalWorkspacePath()
+    public void BuildRemoteCommand_UsesImportedManagedPathWithoutSuffix()
     {
-        // 模拟 BuildDraftsFromSshConfig 导入：RemotePath = /srv/example（默认）
-        // + ClaudeWorkingDir = "claude"（默认）→ 完整路径 = /srv/example/claude
+        // 模拟 managed-example 的真实配置：目录已经是 /workspace/managed-example。
         var ws = Ws();
-        ws.RemotePath = "/srv/example";
-        ws.ClaudeWorkingDir = "claude";   // 默认值
+        ws.RemotePath = "/srv/example/managed-example";
+        ws.ClaudeWorkingDir = string.Empty;
         var cmd = TtmuxLauncher.BuildRemoteCommand(ws);
 
-        cmd.Should().Contain("/srv/example/claude");
+        cmd.Should().Contain("/srv/example/managed-example");
         cmd.Should().Contain("mkdir -p");
-        cmd.Should().NotContain("-c '/srv/example' &&");   // 不再 cd 到根
+        cmd.Should().NotContain("/srv/example/managed-example/claude");
+    }
+
+    [Fact]
+    public void BuildRemoteCommand_PreservesContainerRuntimeRestrictions()
+    {
+        var cmd = TtmuxLauncher.BuildRemoteCommand(Ws());
+
+        cmd.Should().Contain("/usr/local/bin/run-managed-claude");
+        cmd.Should().Contain("sudo -n");
+        TtmuxLauncher.BuildClaudeLaunchCommand("claude")
+            .Should().Contain("else exec 'claude'; fi");
+    }
+
+    [Fact]
+    public void BuildRemoteCommand_ResumesConfiguredClaudeSession()
+    {
+        var ws = Ws();
+        ws.ClaudeSessionId = "abc-123";
+
+        var remoteCommand = TtmuxLauncher.BuildRemoteCommand(ws);
+        remoteCommand.Should().Contain("--resume");
+        remoteCommand.Should().Contain("abc-123");
+        TtmuxLauncher.BuildClaudeLaunchCommand("claude", "abc-123")
+            .Should().Contain("--resume 'abc-123'");
+    }
+
+    [Fact]
+    public void BuildClaudeLaunchCommand_UsesManagedManagedLauncherEntrypoint()
+    {
+        var command = TtmuxLauncher.BuildClaudeLaunchCommand("claude-managed", "abc-123");
+
+        command.Should().Contain("/usr/local/bin/claude-managed");
+        command.Should().Contain("--resume 'abc-123'");
+        command.Should().NotContain("run-managed-claude 'claude-managed'");
     }
 
     [Fact]
@@ -518,7 +618,7 @@ public class TtmuxLauncherTests
         ws.RemoteSessionId = "";
 
         // 未指定会话 ID 时用工作区名，且需净化为合法 tmux 名
-        TtmuxLauncher.BuildRemoteCommand(ws).Should().Contain("'my-project'");
+        TtmuxLauncher.BuildRemoteCommand(ws).Should().Contain("my-project");
     }
 
     [Theory]
@@ -538,6 +638,16 @@ public class TtmuxLauncherTests
         TtmuxLauncher.Q("with space").Should().Be("'with space'");
         TtmuxLauncher.Q("it's").Should().Be(@"'it'\''s'");
         TtmuxLauncher.Q("$(rm -rf /)").Should().Be("'$(rm -rf /)'");
+    }
+
+    [Fact]
+    public void PowerShellQuote_EscapesOuterCommandSafely()
+    {
+        TtmuxLauncher.PowerShellQuote("a'b")
+            .Should().Be("'a''b'");
+        TtmuxLauncher.BuildPowerShellSshCommand(
+                "example-host", "mkdir -p '/opt/ws/managed-example'")
+            .Should().Be("ssh -t 'example-host' 'mkdir -p ''/opt/ws/managed-example'''");
     }
 
     [Fact]

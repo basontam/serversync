@@ -147,9 +147,16 @@ public sealed class ConfigStore
 /// <summary>
 /// 工作区仓库。在 ConfigStore 之上提供增删改查，每次变更立即落盘。
 /// </summary>
-public sealed class WorkspaceRepository(ConfigStore store)
+public sealed class WorkspaceRepository
 {
-    private AppConfig _config = store.Load();
+    private readonly ConfigStore _store;
+    private AppConfig _config;
+
+    public WorkspaceRepository(ConfigStore store)
+    {
+        _store = store;
+        _config = LoadAndMigrate();
+    }
 
     public AppConfig Config => _config;
 
@@ -160,12 +167,23 @@ public sealed class WorkspaceRepository(ConfigStore store)
             ? _config.Workspaces.FirstOrDefault(w => w.Id == id) ?? _config.Workspaces.FirstOrDefault()
             : _config.Workspaces.FirstOrDefault();
 
-    public void Reload() => _config = store.Load();
+    public void Reload() => _config = LoadAndMigrate();
+
+    private AppConfig LoadAndMigrate()
+    {
+        var config = _store.Load();
+        if (MigrateLegacyWorkspacePaths(config))
+        {
+            _store.Save(config);
+        }
+
+        return config;
+    }
 
     public void Select(Guid id)
     {
         _config.CurrentWorkspaceId = id;
-        store.Save(_config);
+        _store.Save(_config);
     }
 
     public void Upsert(Workspace ws)
@@ -181,7 +199,7 @@ public sealed class WorkspaceRepository(ConfigStore store)
         }
 
         _config.CurrentWorkspaceId = ws.Id;
-        store.Save(_config);
+        _store.Save(_config);
     }
 
     public bool Remove(Guid id)
@@ -195,7 +213,7 @@ public sealed class WorkspaceRepository(ConfigStore store)
 
         if (removed)
         {
-            store.Save(_config);
+            _store.Save(_config);
         }
 
         return removed;
@@ -204,7 +222,7 @@ public sealed class WorkspaceRepository(ConfigStore store)
     public void SaveSettings(Action<AppConfig> mutate)
     {
         mutate(_config);
-        store.Save(_config);
+        _store.Save(_config);
     }
 
     /// <summary>
@@ -214,7 +232,8 @@ public sealed class WorkspaceRepository(ConfigStore store)
     public List<Workspace> BuildDraftsFromSshConfig(
         IReadOnlyList<string> hosts,
         string localRootTemplate,
-        string remoteRootTemplate)
+        string remoteRootTemplate,
+        IReadOnlyDictionary<string, string>? detectedRemoteRoots = null)
     {
         var existing = _config.Workspaces
             .Select(w => w.SshHost)
@@ -224,18 +243,38 @@ public sealed class WorkspaceRepository(ConfigStore store)
 
         foreach (var host in hosts.Where(h => !existing.Contains(h)))
         {
-            var safeName = host.Replace('.', '-').Replace(':', '-');
+            var safeName = WorkspacePathMigration.SafeHostFolder(host);
+            var remoteRoot = remoteRootTemplate;
+            if (detectedRemoteRoots is not null &&
+                (!detectedRemoteRoots.TryGetValue(host, out remoteRoot) ||
+                 string.IsNullOrWhiteSpace(remoteRoot)))
+            {
+                continue;
+            }
+
+            var browseRoot = WorkspacePathMigration.DefaultRemoteRoot(remoteRoot, host);
 
             drafts.Add(new Workspace
             {
                 Name = host,
                 SshHost = host,
                 LocalPath = Path.Combine(localRootTemplate, safeName),
-                RemotePath = $"{remoteRootTemplate.TrimEnd('/')}/{safeName}",
+                RemoteRootPath = browseRoot,
+                // managed-example 预置已有 Claude 根目录，其它主机从 SSH 探测的根目录开始选择。
+                RemotePath = WorkspacePathMigration.DefaultRemotePath(browseRoot, host),
                 RemoteSessionId = safeName,
+                ClaudeCommand = WorkspacePathMigration.DefaultClaudeCommand(host),
             });
         }
 
         return drafts;
     }
+
+    /// <summary>
+    /// 迁移早期 Windows 版把主机名误写成远端目录的配置，
+    /// managed-example 恢复为 /srv/example/claude，其它主机恢复为
+    /// /srv/example 根目录。
+    /// </summary>
+    internal static bool MigrateLegacyWorkspacePaths(AppConfig config) =>
+        WorkspacePathMigration.Apply(config);
 }

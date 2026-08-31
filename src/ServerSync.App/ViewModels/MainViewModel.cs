@@ -1,4 +1,6 @@
+using System.IO;
 using System.Collections.ObjectModel;
+using Microsoft.Win32;
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -11,6 +13,7 @@ using ServerSync.Core.Safety;
 using ServerSync.Core.Scanning;
 using ServerSync.Core.Services;
 using ServerSync.Core.Terminal;
+using ServerSync.App.Views;
 
 // System.Windows 引入了 Shapes.Path，与 IO.Path 冲突
 using IOPath = System.IO.Path;
@@ -116,6 +119,61 @@ public sealed partial class ConflictRowViewModel(ConflictItem item) : Observable
     }
 }
 
+/// <summary>历史列表中的一行，负责把状态库里的内部字段转换成用户可读文本。</summary>
+public sealed class HistoryRowViewModel(HistoryEntry entry, string workspaceName)
+{
+    private static readonly IReadOnlyDictionary<string, string> ActionNames =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Check Status"] = "检查连接",
+            ["Realtime"] = "实时同步",
+            ["Manual"] = "手动同步",
+            ["Mirror"] = "镜像同步",
+            ["Bootstrap"] = "首包下载",
+            ["OpenClaude"] = "启动 Claude",
+            ["SaveSettings"] = "保存设置",
+            ["SafetyHalt"] = "安全暂停",
+            ["FileDropAlert"] = "文件骤降告警",
+        };
+
+    private static readonly IReadOnlyDictionary<string, string> ResultNames =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["OK"] = "成功",
+            ["Success"] = "成功",
+            ["Failed"] = "失败",
+            ["Warning"] = "告警",
+            ["Halted"] = "已暂停",
+            ["Suspicious"] = "可疑",
+        };
+
+    public string TimeText => Entry.OccurredAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+
+    public string WorkspaceText => string.IsNullOrWhiteSpace(WorkspaceName) ? "全局" : WorkspaceName;
+
+    public string ActionText => ActionNames.TryGetValue(Entry.Action, out var name)
+        ? name
+        : Entry.Action;
+
+    public string ResultText => ResultNames.TryGetValue(Entry.Result, out var name)
+        ? name
+        : Entry.Result;
+
+    public string ResultColor => Entry.Result.ToLowerInvariant() switch
+    {
+        "ok" or "success" => "#3B6D11",
+        "warning" or "suspicious" or "halted" => "#BA7517",
+        "failed" => "#A32D2D",
+        _ => "#6B6B66",
+    };
+
+    public string DetailsText => Entry.Details ?? string.Empty;
+
+    private HistoryEntry Entry { get; } = entry;
+
+    private string WorkspaceName { get; } = workspaceName;
+}
+
 public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 {
     private readonly ConfigStore _configStore;
@@ -127,6 +185,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private SessionMonitor? _monitor;
     private SafetyBridge? _safety;
     private CancellationTokenSource? _opCts;
+    private CancellationTokenSource? _claudeSessionProbeCts;
+    private CancellationTokenSource? _remoteRootProbeCts;
+    private bool _isRefreshingWorkspaceItem;
+    private bool _isRefreshingRemoteSubdirs;
 
     public MainViewModel()
     {
@@ -150,10 +212,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         SelectedWorkspace = _repo.Current;
+        LoadHistoryRows();
         RefreshEnvironmentStatus();
 
         // 对齐原版 .task { await checkStatus(showResult: false) }：启动时静默体检一次
-        _ = CheckConnectionAsync();
+        _ = CheckConnectionCoreAsync(showResult: false);
     }
 
     // ---------- 环境 ----------
@@ -215,8 +278,106 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [ObservableProperty]
     private bool _isChecking;
 
+    [ObservableProperty]
+    private bool _remoteDirectoryMissing;
+
+    [ObservableProperty]
+    private bool _isCreatingRemoteDirectory;
+
+    // 同步页与工作区页共用的路径、会话编辑值。
+    [ObservableProperty]
+    private string _localPathEditor = string.Empty;
+
+    [ObservableProperty]
+    private string _remotePathEditor = string.Empty;
+
+    [ObservableProperty]
+    private string _remoteSessionIdEditor = string.Empty;
+
+    [ObservableProperty]
+    private string _claudeSessionIdEditor = string.Empty;
+
+    public ObservableCollection<ClaudeSessionInfo> ClaudeSessions { get; } = [];
+
+    [ObservableProperty]
+    private ClaudeSessionInfo? _selectedClaudeSession;
+
+    [ObservableProperty]
+    private bool _isRefreshingClaudeSessions;
+
+    [ObservableProperty]
+    private bool _isDetectingRemoteRoot;
+
+    /// <summary>连接体检只依赖 SSH 和远端 Claude，不应被 Mutagen 状态阻塞。</summary>
+    public bool CanCheckConnection =>
+        SelectedWorkspace is not null && !IsBusy && !IsChecking &&
+        !IsCreatingRemoteDirectory && !IsDetectingRemoteRoot;
+
+    /// <summary>远端目录缺失时允许用户创建目标目录，不移动旧目录。</summary>
+    public bool CanCreateRemoteDirectory =>
+        SelectedWorkspace is not null && RemoteDirectoryMissing &&
+        !IsBusy && !IsChecking && !IsCreatingRemoteDirectory && !IsDetectingRemoteRoot;
+
+    /// <summary>只要已有工作区和 SSH，就允许重新探测容器内历史会话。</summary>
+    public bool CanRefreshClaudeSessions =>
+        SelectedWorkspace is not null && !IsBusy && !IsChecking &&
+        !IsRefreshingClaudeSessions;
+
+    /// <summary>已有 SSH 工作区即可探测登录用户的远端根目录。</summary>
+    public bool CanDetectRemoteRoot =>
+        SelectedWorkspace is not null && !IsBusy && !IsChecking &&
+        !IsDetectingRemoteRoot;
+
+    /// <summary>
+    /// 扫描会启动本地枚举和远端 SSH 枚举。连接体检、会话探测或目录浏览进行时，
+    /// 不允许再启动第二组远端操作，避免 ssh.exe 竞争和远端容器瞬时负载升高。
+    /// </summary>
+    public bool CanScan =>
+        SelectedWorkspace is not null && !IsBusy && !IsChecking &&
+        !IsRefreshingClaudeSessions && !IsDetectingRemoteRoot &&
+        !IsCreatingRemoteDirectory && !IsScanningRemote && !IsCreatingSubdir;
+
+    partial void OnIsCheckingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanCheckConnection));
+        OnPropertyChanged(nameof(CanCreateRemoteDirectory));
+        OnPropertyChanged(nameof(CanRefreshClaudeSessions));
+        OnPropertyChanged(nameof(CanScan));
+    }
+
+    partial void OnIsCreatingRemoteDirectoryChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanCheckConnection));
+        OnPropertyChanged(nameof(CanCreateRemoteDirectory));
+        OnPropertyChanged(nameof(CanScan));
+    }
+
+    partial void OnIsRefreshingClaudeSessionsChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanRefreshClaudeSessions));
+        OnPropertyChanged(nameof(CanScan));
+    }
+
+    partial void OnIsDetectingRemoteRootChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanDetectRemoteRoot));
+        OnPropertyChanged(nameof(CanCheckConnection));
+        OnPropertyChanged(nameof(CanCreateRemoteDirectory));
+        OnPropertyChanged(nameof(CanScan));
+    }
+
+    partial void OnSelectedClaudeSessionChanged(ClaudeSessionInfo? value)
+    {
+        if (value is not null)
+        {
+            ClaudeSessionIdEditor = value.Id;
+        }
+    }
+
     [RelayCommand]
-    private async Task CheckConnectionAsync()
+    private Task CheckConnectionAsync() => CheckConnectionCoreAsync(showResult: true);
+
+    private async Task CheckConnectionCoreAsync(bool showResult)
     {
         if (SelectedWorkspace is not { } ws || IsChecking)
         {
@@ -238,25 +399,523 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             }
 
             ConnectionLabel = health.Label;
+            RemoteDirectoryMissing = health.SshOk && !health.RemoteDirectoryExists;
 
             _state.AppendHistory(
                 ws.Id, "Check Status",
                 health.SshOk ? "Success" : "Failed",
                 string.Join("\n", health.Items.Select(i => $"{i.Name}: {i.Detail}")));
+            LoadHistoryRows();
 
             // 对齐原版：健康时顺带提示哪个账号 / 哪个目录，需关注时列问题清单
             StatusMessage = health.Health == ConnectionHealth.Healthy
                 ? $"{ws.Name} 就绪（{health.AuthSummary}）"
                 : string.Join("；", health.Items.Where(i => !i.Ok).Select(i => $"{i.Name} {i.Detail}"));
+
+            if (showResult)
+            {
+                ShowHealthMessage(ws, health);
+            }
         }
         catch (Exception ex)
         {
             ConnectionLabel = "检查失败";
+            RemoteDirectoryMissing = false;
             StatusMessage = $"体检失败：{ex.Message}";
+
+            if (showResult)
+            {
+                MessageBox.Show(
+                    $"体检失败：{ex.Message}",
+                    $"{ws.Name} 连接状态",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
         }
         finally
         {
             IsChecking = false;
+        }
+    }
+
+    private static void ShowHealthMessage(Workspace ws, WorkspaceHealth health)
+    {
+        var details = string.Join(
+            Environment.NewLine,
+            health.Items.Select(item => $"{item.Symbol} {item.Name}：{item.Detail}"));
+        var text = $"整体状态：{health.Label}{Environment.NewLine}{details}";
+        var icon = health.Health == ConnectionHealth.Healthy
+            ? MessageBoxImage.Information
+            : MessageBoxImage.Warning;
+
+        MessageBox.Show(
+            text,
+            $"{ws.Name} 连接状态",
+            MessageBoxButton.OK,
+            icon);
+    }
+
+    [RelayCommand]
+    private async Task CreateRemoteDirectoryAsync()
+    {
+        if (SelectedWorkspace is not { } ws || !CanCreateRemoteDirectory)
+        {
+            return;
+        }
+
+        IsCreatingRemoteDirectory = true;
+        StatusMessage = $"创建远端目录 {ws.EffectiveClaudePath}…";
+
+        try
+        {
+            await new RemoteDirectoryBrowser()
+                .EnsurePathAsync(ws).ConfigureAwait(true);
+
+            StatusMessage = $"已创建 {ws.EffectiveClaudePath}，正在复查连接…";
+            await CheckConnectionCoreAsync(showResult: false).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"创建远端目录失败：{ex.Message}";
+        }
+        finally
+        {
+            IsCreatingRemoteDirectory = false;
+        }
+    }
+
+    // ---------- 同步路径与会话配置 ----------
+
+    /// <summary>打开 Windows 文件夹选择器，只修改编辑框，保存后才写入工作区。</summary>
+    [RelayCommand]
+    private void ChooseLocalDirectory()
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = "选择本地同步目录",
+            Multiselect = false,
+        };
+
+        if (Directory.Exists(LocalPathEditor))
+        {
+            dialog.FolderName = LocalPathEditor;
+        }
+
+        if (dialog.ShowDialog() == true)
+        {
+            LocalPathEditor = dialog.FolderName;
+            StatusMessage = "本地目录已选择，请点击“保存同步路径”应用";
+        }
+    }
+
+    /// <summary>打开 SSH 远端目录浏览器，只修改编辑框，保存后才写入工作区。</summary>
+    [RelayCommand]
+    private void ChooseRemoteDirectory()
+    {
+        if (SelectedWorkspace is not { } ws)
+        {
+            StatusMessage = "请先选择工作区";
+            return;
+        }
+
+        var picker = new RemoteDirectoryPickerWindow(
+            ws,
+            string.IsNullOrWhiteSpace(RemoteScanRoot) ? ws.RemoteRootPath : RemoteScanRoot,
+            RemotePathEditor);
+
+        if (Application.Current?.MainWindow is { } owner && !ReferenceEquals(owner, picker))
+        {
+            picker.Owner = owner;
+        }
+
+        if (picker.ShowDialog() == true)
+        {
+            RemotePathEditor = picker.SelectedPath;
+            RemoteScanRoot = picker.BrowseRootPath;
+            StatusMessage = "远端目录已选择，请点击“保存同步路径”应用";
+        }
+    }
+
+    /// <summary>保存同步页和工作区页共用的路径、tmux 名称及 Claude 会话 ID。</summary>
+    [RelayCommand]
+    private void ApplyWorkspaceSettings()
+    {
+        if (!TryApplyWorkspaceSettings(out var error))
+        {
+            StatusMessage = error!;
+            return;
+        }
+
+        StatusMessage = "同步路径和会话设置已保存，扫描与启动将使用新配置";
+    }
+
+    private bool TryApplyWorkspaceSettings(out string? error)
+    {
+        error = null;
+        if (SelectedWorkspace is not { } ws)
+        {
+            error = "请先选择工作区";
+            return false;
+        }
+
+        var local = LocalPathEditor.Trim();
+        if (local.Length == 0)
+        {
+            error = "本地同步目录不能为空";
+            return false;
+        }
+
+        string remote;
+        try
+        {
+            remote = NormalizeRemotePath(RemotePathEditor);
+        }
+        catch (ArgumentException ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+
+        string remoteRoot;
+        try
+        {
+            var rootEditor = string.IsNullOrWhiteSpace(RemoteScanRoot)
+                ? (string.IsNullOrWhiteSpace(ws.RemoteRootPath) ? remote : ws.RemoteRootPath)
+                : RemoteScanRoot;
+            remoteRoot = NormalizeRemotePath(rootEditor);
+        }
+        catch (ArgumentException ex)
+        {
+            error = $"远端浏览根目录无效：{ex.Message}";
+            return false;
+        }
+
+        try
+        {
+            ws.LocalPath = IOPath.GetFullPath(local);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+        {
+            error = $"本地同步目录无效：{ex.Message}";
+            return false;
+        }
+        ws.RemotePath = remote;
+        ws.RemoteRootPath = remoteRoot;
+        ws.ClaudeWorkingDir = string.Empty;
+        ws.RemoteSessionId = RemoteSessionIdEditor.Trim();
+        ws.ClaudeSessionId = ClaudeSessionIdEditor.Trim();
+
+        _repo.Upsert(ws);
+        RefreshWorkspaceItem(ws);
+        OnPropertyChanged(nameof(SelectedWorkspace));
+
+        LocalPathEditor = ws.LocalPath;
+        RemotePathEditor = ws.RemotePath;
+        RemoteSessionIdEditor = ws.RemoteSessionId;
+        ClaudeSessionIdEditor = ws.ClaudeSessionId;
+        RemoteScanRoot = ws.RemoteRootPath;
+        RemoteSubdirs.Clear();
+        SelectedRemoteSubdir = null;
+        HealthItems.Clear();
+        ConnectionLabel = "未检查";
+        RemoteDirectoryMissing = false;
+        ClearPlan();
+        return true;
+    }
+
+    /// <summary>读取用户输入的远端 POSIX 路径，防止空路径被当成当前目录。</summary>
+    private static string NormalizeRemotePath(string? value)
+    {
+        var path = value?.Trim().Replace('\\', '/') ?? string.Empty;
+        if (path.Length == 0)
+        {
+            throw new ArgumentException("远端同步目录不能为空");
+        }
+
+        if (!path.StartsWith('/') && !path.StartsWith("~/", StringComparison.Ordinal) && path != "~")
+        {
+            throw new ArgumentException("远端同步目录必须是绝对路径或以 ~/ 开头");
+        }
+
+        return path.Length > 1 ? path.TrimEnd('/') : path;
+    }
+
+    /// <summary>手动或切换工作区时，通过 SSH 读取远端登录用户的根目录。</summary>
+    [RelayCommand]
+    private Task DetectRemoteRootAsync() =>
+        DetectRemoteRootCoreAsync(SelectedWorkspace, autoUpdateDefault: true, showError: true);
+
+    private async Task DetectRemoteRootCoreAsync(
+        Workspace? workspace,
+        bool autoUpdateDefault,
+        bool showError)
+    {
+        if (workspace is null)
+        {
+            return;
+        }
+
+        _remoteRootProbeCts?.Cancel();
+        _remoteRootProbeCts?.Dispose();
+        var probeCts = new CancellationTokenSource();
+        _remoteRootProbeCts = probeCts;
+        IsDetectingRemoteRoot = true;
+
+        try
+        {
+            var isManaged = WorkspacePathMigration.IsManagedHost(workspace.SshHost);
+            var root = isManaged
+                ? WorkspacePathMigration.KnownManagedRoot
+                : await new RemoteRootProbe()
+                    .DetectAsync(workspace, ct: probeCts.Token)
+                    .ConfigureAwait(true);
+
+            var replaceLegacyDefault = autoUpdateDefault && !isManaged &&
+                string.IsNullOrWhiteSpace(workspace.RemoteRootPath) &&
+                IsLegacySharedDefault(workspace.RemotePath);
+
+            workspace.RemoteRootPath = root;
+            if (replaceLegacyDefault)
+            {
+                workspace.RemotePath = root;
+                workspace.ClaudeWorkingDir = string.Empty;
+            }
+
+            _repo.Upsert(workspace);
+            RefreshWorkspaceItem(workspace);
+
+            if (SelectedWorkspace?.Id == workspace.Id)
+            {
+                if (replaceLegacyDefault)
+                {
+                    RemotePathEditor = workspace.RemotePath;
+                    HealthItems.Clear();
+                    ConnectionLabel = "未检查";
+                    RemoteDirectoryMissing = false;
+                    ClearPlan();
+                }
+
+                RemoteScanRoot = workspace.RemoteRootPath;
+                _isRefreshingRemoteSubdirs = true;
+                try
+                {
+                    RemoteSubdirs.Clear();
+                    SelectedRemoteSubdir = RemoteChildName(
+                        workspace.RemoteRootPath, workspace.RemotePath);
+                }
+                finally
+                {
+                    _isRefreshingRemoteSubdirs = false;
+                }
+                OnPropertyChanged(nameof(SelectedWorkspace));
+            }
+
+            if (showError)
+            {
+                StatusMessage = replaceLegacyDefault
+                    ? $"已探测远端根目录：{root}，同步目录已更新"
+                    : $"已探测远端根目录：{root}";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 切换工作区时取消旧探测，不提示过期错误。
+        }
+        catch (Exception ex)
+        {
+            if (showError)
+            {
+                StatusMessage = $"探测远端根目录失败：{ex.Message}";
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_remoteRootProbeCts, probeCts))
+            {
+                _remoteRootProbeCts = null;
+                IsDetectingRemoteRoot = false;
+            }
+
+            probeCts.Dispose();
+        }
+    }
+
+    private static bool IsLegacySharedDefault(string path)
+    {
+        var normalized = path.TrimEnd('/');
+        return string.Equals(
+                   normalized,
+                   WorkspacePathMigration.KnownManagedRoot,
+                   StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(
+                   normalized,
+                   $"{WorkspacePathMigration.KnownManagedRoot}/claude",
+                   StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>重新查询当前工作区容器内的 Claude 历史会话。</summary>
+    [RelayCommand]
+    private Task RefreshClaudeSessionsAsync() =>
+        RefreshClaudeSessionsCoreAsync(
+            autoSelectLatest: false,
+            showError: true,
+            preferDirectoryMatch: true);
+
+    private async Task RefreshClaudeSessionsCoreAsync(
+        bool autoSelectLatest,
+        bool showError,
+        bool preferDirectoryMatch = false)
+    {
+        if (SelectedWorkspace is not { } ws)
+        {
+            return;
+        }
+
+        _claudeSessionProbeCts?.Cancel();
+        _claudeSessionProbeCts?.Dispose();
+        var probeCts = new CancellationTokenSource();
+        _claudeSessionProbeCts = probeCts;
+        IsRefreshingClaudeSessions = true;
+
+        try
+        {
+            var sessions = await new ClaudeSessionService()
+                .ListAsync(ws, ct: probeCts.Token).ConfigureAwait(true);
+
+            if (SelectedWorkspace?.Id != ws.Id)
+            {
+                return;
+            }
+
+            ClaudeSessions.Clear();
+            foreach (var session in sessions)
+            {
+                ClaudeSessions.Add(session);
+            }
+
+            var configuredId = string.IsNullOrWhiteSpace(ws.ClaudeSessionId)
+                ? ClaudeSessionIdEditor.Trim()
+                : ws.ClaudeSessionId.Trim();
+            var configuredSession = sessions.FirstOrDefault(
+                s => string.Equals(s.Id, configuredId, StringComparison.OrdinalIgnoreCase));
+            var directoryMatch = ClaudeSessionService.FindBestMatch(
+                sessions, ws.EffectiveClaudePath);
+
+            var selected = preferDirectoryMatch && directoryMatch is not null
+                ? directoryMatch
+                : configuredSession ?? directoryMatch;
+
+            if (autoSelectLatest && string.IsNullOrWhiteSpace(configuredId) &&
+                sessions.Count > 0)
+            {
+                selected = sessions[0];
+            }
+
+            SelectedClaudeSession = selected;
+            if (selected is not null)
+            {
+                ClaudeSessionIdEditor = selected.Id;
+            }
+
+            var selectedByDirectory = selected is not null && directoryMatch is not null &&
+                string.Equals(selected.Id, directoryMatch.Id, StringComparison.OrdinalIgnoreCase);
+            var selectedLatest = selected is not null && sessions.Count > 0 &&
+                string.Equals(selected.Id, sessions[0].Id, StringComparison.OrdinalIgnoreCase) &&
+                autoSelectLatest && string.IsNullOrWhiteSpace(configuredId);
+
+            if ((selectedByDirectory && preferDirectoryMatch || selectedLatest) &&
+                selected is not null &&
+                !string.Equals(ws.ClaudeSessionId, selected.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                ws.ClaudeSessionId = selected.Id;
+                _repo.Upsert(ws);
+                RefreshWorkspaceItem(ws);
+                OnPropertyChanged(nameof(SelectedWorkspace));
+                StatusMessage = selectedByDirectory
+                    ? $"已按远端工作目录关联 Claude 会话：{selected.SummaryText}"
+                    : $"已更新 Claude 会话 ID：{selected.Id}";
+            }
+            else if (showError && sessions.Count == 0)
+            {
+                StatusMessage = "容器内未发现 Claude 历史会话，可手动填写会话 ID";
+            }
+            else if (!showError && preferDirectoryMatch && sessions.Count > 0 &&
+                     directoryMatch is null)
+            {
+                StatusMessage = "已刷新 Claude 会话；远端未记录与当前目录完全匹配的路径，请手动选择";
+            }
+            else if (showError)
+            {
+                StatusMessage = directoryMatch is null
+                    ? $"已发现 {sessions.Count} 个 Claude 历史会话；当前目录没有明确匹配项"
+                    : $"已发现 {sessions.Count} 个 Claude 历史会话，已关联当前目录会话";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 切换工作区时取消旧查询，不提示过期错误。
+        }
+        catch (Exception ex)
+        {
+            if (showError)
+            {
+                StatusMessage = $"探测 Claude 会话失败：{ex.Message}";
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_claudeSessionProbeCts, probeCts))
+            {
+                _claudeSessionProbeCts = null;
+                IsRefreshingClaudeSessions = false;
+            }
+
+            probeCts.Dispose();
+        }
+    }
+
+    private void RefreshWorkspaceEditors(Workspace? ws)
+    {
+        LocalPathEditor = ws?.LocalPath ?? string.Empty;
+        RemotePathEditor = ws?.RemotePath ?? string.Empty;
+        RemoteSessionIdEditor = ws?.RemoteSessionId ?? string.Empty;
+        ClaudeSessionIdEditor = ws?.ClaudeSessionId ?? string.Empty;
+        RemoteScanRoot = ws is null
+            ? string.Empty
+            : string.IsNullOrWhiteSpace(ws.RemoteRootPath)
+                ? ws.RemotePath
+                : ws.RemoteRootPath;
+
+        RemoteSubdirs.Clear();
+        SelectedRemoteSubdir = null;
+        ClaudeSessions.Clear();
+        SelectedClaudeSession = null;
+    }
+
+    /// <summary>工作区对象是配置模型，替换集合项以刷新列表中的只读路径和会话显示。</summary>
+    private void RefreshWorkspaceItem(Workspace ws)
+    {
+        var index = Workspaces.IndexOf(ws);
+        if (index < 0)
+        {
+            return;
+        }
+
+        // 替换 ItemsSource 中的当前项时，WPF ComboBox 可能先把 SelectedItem 置空，
+        // 进而清空同步页编辑框。保存当前选中项，并在同一个保护区内恢复它。
+        var keepSelection = SelectedWorkspace?.Id == ws.Id;
+        _isRefreshingWorkspaceItem = keepSelection;
+        try
+        {
+            Workspaces[index] = ws;
+            if (keepSelection && SelectedWorkspace?.Id != ws.Id)
+            {
+                SelectedWorkspace = ws;
+            }
+        }
+        finally
+        {
+            _isRefreshingWorkspaceItem = false;
         }
     }
 
@@ -270,6 +929,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [ObservableProperty]
     private bool _isScanningRemote;
 
+    partial void OnIsScanningRemoteChanged(bool value) => OnPropertyChanged(nameof(CanScan));
+
     /// <summary>子目录列表所属的远端根（扫描时的 RemotePath）。</summary>
     [ObservableProperty]
     private string _remoteScanRoot = string.Empty;
@@ -280,6 +941,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [ObservableProperty]
     private bool _isCreatingSubdir;
 
+    partial void OnIsCreatingSubdirChanged(bool value) => OnPropertyChanged(nameof(CanScan));
+
     [RelayCommand]
     private async Task ScanRemoteSubdirsAsync()
     {
@@ -288,25 +951,57 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
+        string scanRoot;
+        try
+        {
+            scanRoot = NormalizeRemotePath(
+                string.IsNullOrWhiteSpace(RemoteScanRoot) ? ws.RemotePath : RemoteScanRoot);
+        }
+        catch (ArgumentException ex)
+        {
+            StatusMessage = ex.Message;
+            return;
+        }
+
         IsScanningRemote = true;
         StatusMessage = "扫描远端子目录…";
 
         try
         {
+            var scanWorkspace = WorkspaceAtPath(ws, scanRoot);
             var dirs = await new RemoteDirectoryBrowser()
-                .ListAsync(ws).ConfigureAwait(true);
+                .ListAsync(scanWorkspace).ConfigureAwait(true);
 
-            RemoteSubdirs.Clear();
-            foreach (var d in dirs)
+            // 清空/重新填充 ItemsSource 期间，ComboBox 可能自动选中第一项；
+            // 该临时选择不能被当作用户选择写回 RemotePath。
+            _isRefreshingRemoteSubdirs = true;
+            try
             {
-                RemoteSubdirs.Add(d);
+                RemoteScanRoot = scanRoot;
+                RemoteSubdirs.Clear();
+                foreach (var d in dirs)
+                {
+                    RemoteSubdirs.Add(d);
+                }
+
+                SelectedRemoteSubdir = RemoteChildName(scanRoot, ws.RemotePath);
+            }
+            finally
+            {
+                _isRefreshingRemoteSubdirs = false;
             }
 
-            RemoteScanRoot = ws.RemotePath;
+            if (!string.Equals(ws.RemoteRootPath, scanRoot, StringComparison.Ordinal))
+            {
+                ws.RemoteRootPath = scanRoot;
+                _repo.Upsert(ws);
+                RefreshWorkspaceItem(ws);
+                OnPropertyChanged(nameof(SelectedWorkspace));
+            }
 
             // 对齐原版语义：列表为空也是有效信息（远端根下没有子目录）
             StatusMessage = dirs.Count == 0
-                ? $"{ws.SshHost}:{ws.RemotePath} 下没有子目录"
+                ? $"{ws.SshHost}:{scanRoot} 下没有子目录"
                 : $"找到 {dirs.Count} 个远端子目录";
         }
         catch (Exception ex)
@@ -339,16 +1034,16 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         try
         {
+            var scanRoot = NormalizeRemotePath(
+                string.IsNullOrWhiteSpace(RemoteScanRoot) ? ws.RemotePath : RemoteScanRoot);
             await new RemoteDirectoryBrowser()
-                .CreateSubdirAsync(ws, name).ConfigureAwait(true);
+                .CreateSubdirAsync(WorkspaceAtPath(ws, scanRoot), name).ConfigureAwait(true);
 
-            // 创建后立即设到 RemotePath 并刷新列表
-            var fullPath = $"{RemoteScanRoot.TrimEnd('/')}/{name}";
-            ws.RemotePath = fullPath;
+            // 创建后刷新共享的远端子目录列表，再由选择回调更新 RemotePath。
             NewSubdirName = string.Empty;
             await ScanRemoteSubdirsAsync().ConfigureAwait(true);
             SelectedRemoteSubdir = name;
-            StatusMessage = $"已创建 {fullPath}（已设为 RemotePath）";
+            StatusMessage = $"已创建 {scanRoot.TrimEnd('/')}/{name}（已设为同步目录）";
         }
         catch (Exception ex)
         {
@@ -360,18 +1055,59 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-        partial void OnSelectedRemoteSubdirChanged(string? value)
+    partial void OnSelectedRemoteSubdirChanged(string? value)
     {
         // 对齐原版 selectSyncTarget：remotePath = 根 + "/" + 选中名。
-        // 不自动保存 —— 由保存设置按钮持久化，避免扫描浏览误改配置。
-        if (value is null || SelectedWorkspace is not { } ws || RemoteScanRoot.Length == 0)
+        // 选择具体项目目录后立即保存，保证同步页和工作区页使用同一目标。
+        if (!RemoteDirectorySelectionPolicy.ShouldPersistSelection(
+                value, _isRefreshingRemoteSubdirs) ||
+            SelectedWorkspace is not { } ws || RemoteScanRoot.Length == 0)
         {
             return;
         }
 
-        ws.RemotePath = $"{RemoteScanRoot.TrimEnd('/')}/{value}";
-        OnPropertyChanged(nameof(Settings));
-        StatusMessage = $"远端目录已设为 {ws.RemotePath}（保存工作区后生效于会话）";
+        var fullPath = $"{RemoteScanRoot.TrimEnd('/')}/{value}";
+        ws.RemotePath = fullPath;
+        ws.RemoteRootPath = RemoteScanRoot;
+        ws.ClaudeWorkingDir = string.Empty;
+        RemotePathEditor = fullPath;
+        _repo.Upsert(ws);
+        RefreshWorkspaceItem(ws);
+        OnPropertyChanged(nameof(SelectedWorkspace));
+        HealthItems.Clear();
+        ConnectionLabel = "未检查";
+        RemoteDirectoryMissing = false;
+        ClearPlan();
+        StatusMessage = $"远端目录已设为 {ws.RemotePath}，同步页已联动并保存";
+
+        // 目录变化后重新拉取会话元数据；只有 cwd 精确匹配时才自动绑定，
+        // 容器统一记录为 /workspace 时保留列表供用户手动选择。
+        _ = RefreshClaudeSessionsCoreAsync(
+            autoSelectLatest: false,
+            showError: false,
+            preferDirectoryMatch: true);
+    }
+
+    private static Workspace WorkspaceAtPath(Workspace source, string remotePath) => new()
+    {
+        Name = source.Name,
+        SshHost = source.SshHost,
+        LocalPath = source.LocalPath,
+        RemotePath = remotePath,
+        RemoteRootPath = remotePath,
+    };
+
+    private static string? RemoteChildName(string root, string path)
+    {
+        var normalizedRoot = root.TrimEnd('/');
+        var normalizedPath = path.TrimEnd('/');
+        if (!normalizedPath.StartsWith(normalizedRoot + "/", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var child = normalizedPath[(normalizedRoot.Length + 1)..];
+        return child.Length > 0 && !child.Contains('/', StringComparison.Ordinal) ? child : null;
     }
 
     // ---------- 工作区 ----------
@@ -383,16 +1119,42 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     partial void OnSelectedWorkspaceChanged(Workspace? value)
     {
+        if (_isRefreshingWorkspaceItem)
+        {
+            return;
+        }
+
         if (value is not null)
         {
             _repo.Select(value.Id);
             CurrentMode = value.Options.WorkMode;
         }
 
+        RefreshWorkspaceEditors(value);
         ClearPlan();
+        HealthItems.Clear();
+        ConnectionLabel = "未检查";
+        RemoteDirectoryMissing = false;
         OnPropertyChanged(nameof(CanOperate));
+        OnPropertyChanged(nameof(CanCheckConnection));
+        OnPropertyChanged(nameof(CanCreateRemoteDirectory));
         OnPropertyChanged(nameof(Settings));   // 设置页重新读取新工作区的 Options
         RefreshCommands();
+
+        if (value is not null)
+        {
+            _ = DetectRemoteRootCoreAsync(
+                value, autoUpdateDefault: true, showError: false);
+
+            // 只有 managed-example 的 Claude 在受控容器里，切换到其它主机不假设其安装了 Claude。
+            if (WorkspacePathMigration.IsManagedHost(value.SshHost))
+            {
+                _ = RefreshClaudeSessionsCoreAsync(
+                    autoSelectLatest: false,
+                    showError: false,
+                    preferDirectoryMatch: true);
+            }
+        }
     }
 
     [ObservableProperty]
@@ -407,22 +1169,37 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         OnPropertyChanged(nameof(ModeDescription));
+        OnPropertyChanged(nameof(SyncDirectionSummary));
         OnPropertyChanged(nameof(ProtectionHint));
         OnPropertyChanged(nameof(IsManualLike));
     }
 
     public string ModeDescription => CurrentMode switch
     {
-        WorkMode.Realtime => "两端改动自动双向同步",
-        WorkMode.Manual => "扫描差异 → 确认 → 执行",
-        WorkMode.Mirror => "单向覆盖，目标端成为源端副本",
+        WorkMode.Realtime => "双向安全合并：两端改动自动同步",
+        WorkMode.Manual => "双向安全合并：扫描后手动触发",
+        WorkMode.Mirror => "单向镜像：本地内容覆盖到远端",
+        _ => "",
+    };
+
+    /// <summary>说明当前模式下每个方向的实际含义，避免把双向箭头误解为覆盖方向。</summary>
+    public string SyncDirectionSummary => CurrentMode switch
+    {
+        WorkMode.Realtime =>
+            "本地新增/修改 → 远端；远端新增/修改 → 本地；共同基线确认的删除会传播，双端同时修改按最新 mtime 同步；不同文件名按独立路径处理。",
+        WorkMode.Manual =>
+            "扫描清单中的 → 表示本地传到远端，← 表示远端传到本地；删除按共同基线传播，双端同时修改按最新 mtime 决定；不同文件名按独立路径处理。",
+        WorkMode.Mirror =>
+            "当前固定为本地 → 远端；本地多出的内容会复制到远端，远端多出的内容可能被删除。",
         _ => "",
     };
 
     /// <summary>实时模式保护力度弱于手动模式，UI 必须明示。</summary>
     public string ProtectionHint => CurrentMode == WorkMode.Realtime
-        ? "变更立即生效，误删依赖定期快照回滚（会话级粒度）"
-        : "执行前逐项确认，删除进回收站保留 14 天";
+        ? "不同文件名（如 v23、v32）不会按名称猜测替代关系；只有共同基线确认的删除才会传播，无法判断时会列为冲突"
+        : CurrentMode == WorkMode.Manual
+            ? "大批删除需要输入目录名确认；不同文件名按独立路径处理，请先核对扫描清单中的方向和删除项"
+            : "远端多余内容属于删除项；超过删除保护阈值需要输入目录名确认";
 
     public bool IsManualLike => CurrentMode != WorkMode.Realtime;
 
@@ -436,6 +1213,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     partial void OnIsBusyChanged(bool value)
     {
         OnPropertyChanged(nameof(CanOperate));
+        OnPropertyChanged(nameof(CanCheckConnection));
+        OnPropertyChanged(nameof(CanCreateRemoteDirectory));
+        OnPropertyChanged(nameof(CanRefreshClaudeSessions));
+        OnPropertyChanged(nameof(CanScan));
         RefreshCommands();
     }
 
@@ -451,6 +1232,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     // ---------- 会话状态 ----------
 
     public ObservableCollection<WorkspaceSnapshotStatus> SessionStatuses { get; } = [];
+
+    public ObservableCollection<HistoryRowViewModel> HistoryEntries { get; } = [];
 
     [ObservableProperty]
     private string _engineStatus = "未连接";
@@ -487,15 +1270,13 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     public bool HasPlan => CurrentPlan is not null;
 
-    // WPF 在某些容器里把 Run.Text 默认升为 TwoWay，需要可写属性。
-    // 真正的值在 Conflicts 变化时通过 UnresolvedConflictCount = 计算结果 同步。
-    [ObservableProperty]
-    private int _unresolvedConflictCount;
+    /// <summary>未裁决冲突数，直接由当前冲突行计算，避免显示 0 但仍有未裁决项。</summary>
+    public int UnresolvedConflictCount => Conflicts.Count(c => !c.IsResolved);
 
     public bool CanExecutePlan =>
         CurrentPlan is not null
         && !IsBusy
-        && UnresolvedConflictCount == 0
+        && Conflicts.All(c => ConflictResolutionPlanner.IsExecutable(c.Resolution))
         && (!NeedsDeleteConfirmation ||
             string.Equals(TypedConfirmation, DeleteConfirmationToken, StringComparison.Ordinal));
 
@@ -529,48 +1310,161 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [RelayCommand]
     private async Task ScanAsync()
     {
-        if (SelectedWorkspace is not { } ws || IsBusy)
+        if (SelectedWorkspace is not { } ws || !CanScan)
         {
             return;
         }
 
         IsBusy = true;
         IsProgressIndeterminate = true;
-        StatusMessage = "扫描两端…";
+        StatusMessage = CurrentMode == WorkMode.Realtime
+            ? "实时模式：读取本地与远端清单，生成精确差异…"
+            : "扫描两端：本地与远端 SSH 同时开始…";
         ClearPlan();
 
-        _opCts = new CancellationTokenSource();
+        _opCts?.Dispose();
+        var operationCts = new CancellationTokenSource();
+        _opCts = operationCts;
+        Task<LocalScanResult>? localTask = null;
+        Task<RemoteScanResult>? remoteTask = null;
+
+        // 先取基线，再开始两端枚举：内容校验可以复用仍与基线一致的哈希，
+        // 避免为未变化文件重复读取内容。
+        var baselineInfo = _state.GetLatestSnapshot(ws.Id);
+        var baseline = baselineInfo is null
+            ? DiffScanner.NoBaseline
+            : _state.LoadSnapshotEntries(baselineInfo.Id)
+                .ToDictionary(e => e.Path, e => e, StringComparer.Ordinal);
 
         try
         {
-            var localTask = Task.Run(
-                () => new LocalScanner().Scan(ws.LocalPath, ws.ExcludeRules, ct: _opCts.Token),
-                _opCts.Token);
+            localTask = Task.Run(
+                () => new LocalScanner().Scan(
+                    ws.LocalPath,
+                    ws.ExcludeRules,
+                    ct: operationCts.Token,
+                    progress: p => ReportScanProgress(
+                        operationCts, $"本地扫描中：已读取 {p.EntryCount} 项…")),
+                operationCts.Token);
 
-            var remote = await new RemoteScanner()
-                .ScanAsync(ws.SshHost, ws.RemotePath, ws.ExcludeRules, ct: _opCts.Token)
-                .ConfigureAwait(true);
+            LocalScanResult localResult;
+            RemoteScanResult remoteResult;
 
-            var local = await localTask.ConfigureAwait(true);
+            if (CurrentMode == WorkMode.Realtime)
+            {
+                localResult = await localTask.ConfigureAwait(true);
+                ReportScanProgress(
+                    operationCts,
+                    $"本地扫描完成：{localResult.FileCount} 个文件 / {localResult.DirCount} 个目录；正在读取远端清单…");
 
-            // 取最近基线做三方比较；无基线则退化为双方比较
-            var baselineInfo = _state.GetLatestSnapshot(ws.Id);
-            var baseline = baselineInfo is null
-                ? DiffScanner.NoBaseline
-                : _state.LoadSnapshotEntries(baselineInfo.Id)
-                    .ToDictionary(e => e.Path, e => e, StringComparer.Ordinal);
+                // 文件数和总字节数相同也可能是不同路径（例如 v23 与 v32），
+                // 不能据此跳过远端清单，否则无法保证双端真正对齐。
+                ReportScanProgress(operationCts, "执行一次受控的远端 SSH 清单扫描…");
+                remoteTask = new RemoteScanner().ScanAsync(
+                    ws.SshHost,
+                    ws.RemotePath,
+                    ws.ExcludeRules,
+                    ct: operationCts.Token,
+                    progress: p => ReportScanProgress(
+                        operationCts, $"远端扫描中：已读取 {p.EntryCount} 项…"));
+                remoteResult = await remoteTask.ConfigureAwait(true);
+                ReportScanProgress(
+                    operationCts,
+                    $"远端扫描完成：{remoteResult.FileCount} 个文件 / {remoteResult.DirCount} 个目录；生成差异…");
+            }
+            else
+            {
+                remoteTask = new RemoteScanner().ScanAsync(
+                    ws.SshHost,
+                    ws.RemotePath,
+                    ws.ExcludeRules,
+                    ct: operationCts.Token,
+                    progress: p => ReportScanProgress(
+                        operationCts, $"远端扫描中：已读取 {p.EntryCount} 项…"));
+
+                LocalScanResult? local = null;
+                RemoteScanResult? remote = null;
+                var pending = new HashSet<Task> { localTask, remoteTask };
+
+                while (pending.Count > 0)
+                {
+                    var completed = await Task.WhenAny(pending).ConfigureAwait(true);
+                    pending.Remove(completed);
+
+                    if (ReferenceEquals(completed, localTask))
+                    {
+                        local = await localTask.ConfigureAwait(true);
+                        ReportScanProgress(
+                            operationCts,
+                            $"本地扫描完成：{local.FileCount} 个文件 / {local.DirCount} 个目录；等待远端…");
+                    }
+                    else
+                    {
+                        remote = await remoteTask.ConfigureAwait(true);
+                        ReportScanProgress(
+                            operationCts,
+                            $"远端扫描完成：{remote.FileCount} 个文件 / {remote.DirCount} 个目录；等待本地…");
+                    }
+                }
+
+                localResult = local!;
+                remoteResult = remote!;
+            }
+
+            // 基线中已经保存的哈希可以直接复用；只有元数据发生变化或
+            // 没有基线的同路径文件才需要再读取两端内容。
+            ContentHashCoordinator.ReuseBaselineHashes(baseline, localResult.Entries);
+            ContentHashCoordinator.ReuseBaselineHashes(baseline, remoteResult.Entries);
+
+            var hashPaths = ContentHashCoordinator.SelectPaths(
+                baseline, localResult.Entries, remoteResult.Entries, ws.Options);
+            var hashFailures = 0;
+            if (hashPaths.Count > 0)
+            {
+                ReportScanProgress(
+                    operationCts,
+                    $"正在校验 {hashPaths.Count} 个同路径文件内容（顺序读取，避免占满远端）…");
+
+                var localHashTask = Task.Run(
+                    () => LocalScanner.HashEntries(
+                        ws.LocalPath,
+                        localResult.Entries,
+                        hashPaths,
+                        operationCts.Token,
+                        p => ReportScanProgress(
+                            operationCts, $"本地内容校验中：已完成 {p.EntryCount} 项…")),
+                    operationCts.Token);
+                var remoteHashTask = new RemoteScanner().HashAsync(
+                    ws.SshHost,
+                    ws.RemotePath,
+                    hashPaths,
+                    ct: operationCts.Token,
+                    progress: p => ReportScanProgress(
+                        operationCts, $"远端内容校验中：已完成 {p.EntryCount} 项…"));
+
+                await Task.WhenAll(localHashTask, remoteHashTask).ConfigureAwait(true);
+                var localHashes = await localHashTask.ConfigureAwait(true);
+                var remoteHashes = await remoteHashTask.ConfigureAwait(true);
+                ContentHashCoordinator.ApplyHashes(localResult.Entries, localHashes.Hashes);
+                ContentHashCoordinator.ApplyHashes(remoteResult.Entries, remoteHashes.Hashes);
+                hashFailures = localHashes.FailedPaths.Count + remoteHashes.FailedPaths.Count;
+            }
 
             var scanner = new DiffScanner(ws.Options);
 
             var plan = CurrentMode == WorkMode.Mirror
                 ? scanner.PlanMirror(
-                    local.Entries, remote.Entries, ChangeFlow.LocalToRemote,
-                    ws.Name, ws.LocalPath, ws.RemotePath)
+                    localResult.Entries, remoteResult.Entries,
+                    ChangeFlow.LocalToRemote, ws.Name, ws.LocalPath, ws.RemotePath)
                 : scanner.PlanMerge(
-                    baseline, local.Entries, remote.Entries,
+                    baseline, localResult.Entries, remoteResult.Entries,
                     ws.Name, ws.LocalPath, ws.RemotePath);
 
-            ApplyPlan(plan, ws, remote.FileCount, local, baselineInfo is null);
+            ApplyPlan(plan, ws, remoteResult.FileCount, localResult, baselineInfo is null);
+            if (hashFailures > 0)
+            {
+                StatusMessage += $"；{hashFailures} 个文件未能完成内容校验，已按保守方式保留在差异中";
+            }
         }
         catch (OperationCanceledException)
         {
@@ -578,13 +1472,57 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
         catch (Exception ex)
         {
+            operationCts.Cancel();
             StatusMessage = $"扫描失败：{ex.Message}";
         }
         finally
         {
+            operationCts.Cancel();
+            if (localTask is not null || remoteTask is not null)
+            {
+                try
+                {
+                    var scanTasks = new List<Task>();
+                    if (localTask is not null)
+                    {
+                        scanTasks.Add(localTask);
+                    }
+
+                    if (remoteTask is not null)
+                    {
+                        scanTasks.Add(remoteTask);
+                    }
+
+                    await Task.WhenAll(scanTasks).ConfigureAwait(true);
+                }
+                catch
+                {
+                    // 主异常已经在上方展示；这里只负责观察并收尾另一端任务。
+                }
+            }
+
+            if (ReferenceEquals(_opCts, operationCts))
+            {
+                _opCts = null;
+            }
+
+            operationCts.Dispose();
             IsBusy = false;
             IsProgressIndeterminate = false;
         }
+    }
+
+    private void ReportScanProgress(CancellationTokenSource operationCts, string message)
+    {
+        RunOnUi(() =>
+        {
+            if (ReferenceEquals(_opCts, operationCts) &&
+                !operationCts.IsCancellationRequested &&
+                IsBusy)
+            {
+                StatusMessage = message;
+            }
+        });
     }
 
     private void ApplyPlan(
@@ -602,7 +1540,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         Conflicts.Clear();
         foreach (var cf in plan.Conflicts)
         {
-            Conflicts.Add(new ConflictRowViewModel(cf));
+            var row = new ConflictRowViewModel(cf);
+            row.PropertyChanged += OnConflictRowPropertyChanged;
+            Conflicts.Add(row);
         }
 
         // 敏感文件检查
@@ -648,6 +1588,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (baselineMissing)
         {
             notes.Add("无历史基线，本次按双方比较（两端都有的文件会被判为冲突）");
+
+            if (CurrentMode == WorkMode.Realtime)
+            {
+                notes.Add("实时首次同步采用双向安全合并：本地独有项推到远端，远端独有项拉到本地");
+            }
         }
 
         if (report.BaselineSuspect)
@@ -670,7 +1615,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             : $"扫描完成，共 {plan.Changes.Count} 项变更";
 
         OnPropertyChanged(nameof(HasPlan));
-        UnresolvedConflictCount = UnresolvedConflictCount;  // 空 setter + 读 getter 触发 INPC
+        RefreshConflictCount();
         RefreshCommands();
     }
 
@@ -686,37 +1631,243 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         IsProgressIndeterminate = true;
         StatusMessage = "执行同步…";
 
+        var pausedForDelete = false;
         try
         {
             var sessionName = MutagenBridge.SessionName(ws);
             var sessions = await _bridge.ListAsync(ws.Id).ConfigureAwait(true);
+            var selectedChanges = Changes
+                .Where(row => row.IsSelected &&
+                              !row.Change.IsExcluded)
+                .Select(row => row.Change)
+                .ToList();
+            var conflictChanges = ConflictResolutionPlanner.BuildChanges(
+                Conflicts.Select(row => row.Item));
+            var executionChanges = selectedChanges
+                .Concat(conflictChanges)
+                .ToList();
+            var hasDeletionPreparation = executionChanges.Any(c =>
+                c.Kind == ChangeKind.Delete || c.RequiresTargetReset);
+
+            // 实时会话可能在扫描完成后自行把删除项推回去；
+            // 先暂停，落实计划中的删除/目标替换，再恢复并 flush。
+            if (hasDeletionPreparation &&
+                CurrentMode == WorkMode.Realtime &&
+                sessions.Count > 0)
+            {
+                var session = sessions.FirstOrDefault(s =>
+                    string.Equals(s.Name, sessionName, StringComparison.Ordinal))
+                    ?? sessions[0];
+
+                if (!session.Paused && !session.IsHalted)
+                {
+                    var pause = await _bridge
+                        .PauseAsync(sessionName)
+                        .ConfigureAwait(true);
+                    if (!pause.Success)
+                    {
+                        throw new ProcessException($"暂停同步会话失败：{pause.Combined}", pause);
+                    }
+
+                    pausedForDelete = true;
+                }
+            }
+
+            if (hasDeletionPreparation)
+            {
+                var deleted = await new SyncDeletionExecutor()
+                    .ApplyAsync(
+                        ws,
+                        CurrentPlan!.Id,
+                        executionChanges,
+                        _state,
+                        _sshEnv.SshPath)
+                    .ConfigureAwait(true);
+
+                if (deleted > 0)
+                {
+                    StatusMessage = $"已落实 {deleted} 个删除项，继续同步…";
+                }
+            }
+
+            if (pausedForDelete)
+            {
+                var resume = await _bridge
+                    .ResumeAsync(sessionName)
+                    .ConfigureAwait(true);
+                if (!resume.Success)
+                {
+                    throw new ProcessException($"恢复同步会话失败：{resume.Combined}", resume);
+                }
+
+                pausedForDelete = false;
+            }
 
             if (sessions.Count == 0)
             {
-                await _bridge.CreateAsync(ws, CurrentMode).ConfigureAwait(true);
-                StatusMessage = "会话已创建，同步进行中";
+                var createdSession = await _bridge
+                    .CreateAsync(ws, CurrentMode)
+                    .ConfigureAwait(true);
+
+                // 显式执行必须等待一次成功周期，才能把当前结果写成共同基线。
+                var firstFlush = await _bridge
+                    .FlushAsync(createdSession)
+                    .ConfigureAwait(true);
+                if (!firstFlush.Success)
+                {
+                    throw new ProcessException(
+                        $"首次同步失败：{firstFlush.Combined}", firstFlush);
+                }
+
+                StatusMessage = "会话已创建，首次同步完成";
             }
             else
             {
                 var result = await _bridge.FlushAsync(sessionName).ConfigureAwait(true);
-                StatusMessage = result.Success
-                    ? "同步完成"
-                    : $"同步失败：{result.Combined}";
+                if (!result.Success)
+                {
+                    throw new ProcessException($"同步失败：{result.Combined}", result);
+                }
+
+                StatusMessage = "同步完成";
+            }
+
+            string? baselineWarning = null;
+            try
+            {
+                await UpdateBaselineAfterSyncAsync(ws).ConfigureAwait(true);
+            }
+            catch (Exception ex)
+            {
+                // 同步本身已经成功；基线不完整时不能覆盖旧基线，避免下一次扫描误删。
+                baselineWarning = ex.Message;
+                StatusMessage = $"同步完成，但基线更新失败：{baselineWarning}";
             }
 
             _state.AppendHistory(ws.Id, CurrentMode.ToString(), "OK", PlanSummary);
+            if (baselineWarning is not null)
+            {
+                _state.AppendHistory(
+                    ws.Id,
+                    CurrentMode.ToString(),
+                    "Warning",
+                    $"同步已完成，但未写入新基线：{baselineWarning}");
+            }
+
+            LoadHistoryRows();
             ClearPlan();
         }
         catch (Exception ex)
         {
             StatusMessage = $"执行失败：{ex.Message}";
             _state.AppendHistory(ws.Id, CurrentMode.ToString(), "Failed", ex.Message);
+            LoadHistoryRows();
         }
         finally
         {
+            if (pausedForDelete)
+            {
+                try
+                {
+                    var resume = await _bridge
+                        .ResumeAsync(MutagenBridge.SessionName(ws))
+                        .ConfigureAwait(true);
+                    if (!resume.Success)
+                    {
+                        StatusMessage += "；同步会话仍处于暂停状态，请重新检查连接";
+                    }
+                }
+                catch (Exception ex)
+                {
+                    StatusMessage += $"；恢复同步会话失败：{ex.Message}";
+                }
+            }
+
             IsBusy = false;
             IsProgressIndeterminate = false;
         }
+    }
+
+    /// <summary>
+    /// 成功同步后更新共同基线。
+    /// 只扫描本地端：远端已经由 Mutagen flush 成功确认，避免为了写基线再次压远端。
+    /// </summary>
+    private async Task UpdateBaselineAfterSyncAsync(Workspace ws)
+    {
+        StatusMessage = "同步完成，更新共同基线…";
+        var previousSnapshot = _state.GetLatestSnapshot(ws.Id);
+        var previousBaseline = previousSnapshot is null
+            ? DiffScanner.NoBaseline
+            : _state.LoadSnapshotEntries(previousSnapshot.Id)
+                .ToDictionary(e => e.Path, e => e, StringComparer.Ordinal);
+        var local = await Task.Run(
+            () => new LocalScanner().Scan(
+                ws.LocalPath,
+                ws.ExcludeRules,
+                ct: CancellationToken.None),
+            CancellationToken.None).ConfigureAwait(true);
+
+        if (!local.RootExists)
+        {
+            throw new InvalidOperationException("本地同步目录不存在");
+        }
+
+        if (local.Skipped.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"本地有 {local.Skipped.Count} 个文件被占用或无权限");
+        }
+
+        if (local.Invalid.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"本地有 {local.Invalid.Count} 个非法路径");
+        }
+
+        // 新基线保存内容哈希：无基线时建立完整索引；有旧基线时只读取
+        // 新增或元数据变化的文件，未变化文件直接复用旧哈希。
+        if (ws.Options.Checksum != ChecksumPolicy.SizeAndTime)
+        {
+            ContentHashCoordinator.ReuseBaselineHashes(previousBaseline, local.Entries);
+            var hashPaths = local.Entries.Values
+                .Where(entry => !entry.IsDir && !entry.IsSymlink)
+                .Where(entry => ws.Options.Checksum == ChecksumPolicy.Always ||
+                                !previousBaseline.TryGetValue(entry.Path, out var old) ||
+                                old.IsDir != entry.IsDir ||
+                                old.IsSymlink != entry.IsSymlink ||
+                                old.Size != entry.Size ||
+                                old.MtimeMs != entry.MtimeMs ||
+                                old.Hash is null)
+                .Select(entry => entry.Path)
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .ToList();
+
+            if (hashPaths.Count > 0)
+            {
+                StatusMessage = $"同步完成，建立 {hashPaths.Count} 个文件的内容基线…";
+                var hashResult = await Task.Run(
+                    () => LocalScanner.HashEntries(
+                        ws.LocalPath, local.Entries, hashPaths),
+                    CancellationToken.None).ConfigureAwait(true);
+                ContentHashCoordinator.ApplyHashes(local.Entries, hashResult.Hashes);
+                if (hashResult.FailedPaths.Count > 0)
+                {
+                    throw new InvalidOperationException(
+                        $"{hashResult.FailedPaths.Count} 个文件内容校验失败，未覆盖旧基线");
+                }
+            }
+        }
+
+        _state.CreateSnapshot(
+            ws.Id,
+            local.Entries.Values.ToList(),
+            purpose: "baseline",
+            mode: CurrentMode.ToString().ToLowerInvariant(),
+            direction: "merge",
+            engine: "mutagen",
+            status: "success",
+            note: "after-sync/local");
+        _state.PruneSnapshots(ws.Id);
     }
 
     [RelayCommand]
@@ -777,6 +1928,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
         finally
         {
+            LoadHistoryRows();
             IsBusy = false;
             ProgressValue = 0;
         }
@@ -801,6 +1953,14 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             SelectedWorkspace = workspace;
         }
 
+        if (!TryApplyWorkspaceSettings(out var settingsError))
+        {
+            StatusMessage = settingsError!;
+            return;
+        }
+
+        var hadClaudeSession = !string.IsNullOrWhiteSpace(ws.ClaudeSessionId);
+
         StatusMessage = "启动 ttmux…";
 
         var result = await new TtmuxLauncher(TtmuxPath)
@@ -810,8 +1970,18 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             ? result.Message ?? $"已在 ttmux 打开 {result.WorkspaceName}"
             : $"启动失败：{result.Message}";
 
+        // 新会话启动后，Claude 写出首个 JSONL 文件需要一点时间；
+        // 没有手动指定 ID 时自动绑定最近会话，下一次可直接 --resume。
+        if (result.Success && !hadClaudeSession)
+        {
+            await Task.Delay(800).ConfigureAwait(true);
+            await RefreshClaudeSessionsCoreAsync(
+                autoSelectLatest: true, showError: false).ConfigureAwait(true);
+        }
+
         _state.AppendHistory(
             ws.Id, "OpenClaude", result.Success ? "OK" : "Failed", result.Message);
+        LoadHistoryRows();
     }
 
     [RelayCommand]
@@ -881,33 +2051,113 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             c.Resolution = resolution;
         }
 
-        UnresolvedConflictCount = UnresolvedConflictCount;  // 空 setter + 读 getter 触发 INPC
+        RefreshConflictCount();
         RefreshCommands();
     }
 
+    private void OnConflictRowPropertyChanged(
+        object? sender,
+        System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ConflictRowViewModel.IsResolved) or
+            nameof(ConflictRowViewModel.Resolution))
+        {
+            RefreshConflictCount();
+            RefreshCommands();
+        }
+    }
+
+    private void RefreshConflictCount() =>
+        OnPropertyChanged(nameof(UnresolvedConflictCount));
+
     [RelayCommand]
-    private void ImportSshHosts()
+    private async Task ImportSshHostsAsync()
     {
         var localRoot = IOPath.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "ServerSync");
 
-        var drafts = _repo.BuildDraftsFromSshConfig(
-            _sshEnv.Hosts, localRoot, "/srv/example");
+        var existing = _repo.Workspaces
+            .Select(ws => ws.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var hosts = _sshEnv.Hosts
+            .Where(host => !existing.Contains(host))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
-        if (drafts.Count == 0)
+        if (hosts.Count == 0)
         {
             StatusMessage = "没有可导入的新主机";
             return;
         }
 
-        foreach (var d in drafts)
-        {
-            _repo.Upsert(d);
-            Workspaces.Add(d);
-        }
+        IsBusy = true;
+        StatusMessage = "正在通过 SSH 探测远端根目录…";
 
-        SelectedWorkspace = drafts[0];
-        StatusMessage = $"已导入 {drafts.Count} 个主机，请检查路径后使用";
+        var detectedRoots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var failures = new List<string>();
+
+        try
+        {
+            var probe = new RemoteRootProbe();
+            foreach (var host in hosts)
+            {
+                if (WorkspacePathMigration.IsManagedHost(host))
+                {
+                    // managed-example 的 Claude 运行在受控容器里，SSH 外层 Home 不是工作区根。
+                    detectedRoots[host] = WorkspacePathMigration.KnownManagedRoot;
+                    continue;
+                }
+
+                try
+                {
+                    StatusMessage = $"正在探测 {host} 的 SSH 根目录…";
+                    var probeWorkspace = new Workspace
+                    {
+                        Name = host,
+                        SshHost = host,
+                        LocalPath = localRoot,
+                        RemotePath = "/",
+                    };
+                    detectedRoots[host] = await probe
+                        .DetectAsync(probeWorkspace)
+                        .ConfigureAwait(true);
+                }
+                catch (Exception ex)
+                {
+                    failures.Add($"{host}：{ex.Message}");
+                }
+            }
+
+            var drafts = _repo.BuildDraftsFromSshConfig(
+                hosts,
+                localRoot,
+                remoteRootTemplate: string.Empty,
+                detectedRemoteRoots: detectedRoots);
+
+            foreach (var d in drafts)
+            {
+                _repo.Upsert(d);
+                Workspaces.Add(d);
+            }
+
+            if (drafts.Count > 0)
+            {
+                SelectedWorkspace = drafts[0];
+            }
+
+            StatusMessage = failures.Count == 0
+                ? $"已导入 {drafts.Count} 个主机，远端根目录来自 SSH 探测"
+                : $"已导入 {drafts.Count} 个主机，{failures.Count} 个主机无法通过 SSH 探测，已跳过";
+
+            if (drafts.Count == 0 && failures.Count > 0)
+            {
+                StatusMessage = $"没有导入主机：{string.Join("；", failures)}";
+            }
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     [RelayCommand]
@@ -921,10 +2171,29 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _repo.Upsert(ws);
         StatusMessage = "设置已保存";
         _state.AppendHistory(ws.Id, "SaveSettings", "OK");
+        LoadHistoryRows();
     }
 
     /// <summary>设置页绑定入口。OnSelectedWorkspaceChanged 里通过 OnPropertyChanged(nameof(Settings)) 通知刷新。</summary>
     public SyncOptions? Settings => SelectedWorkspace?.Options;
+
+    /// <summary>重新读取本地状态库里的操作历史。历史页也提供手动刷新入口。</summary>
+    [RelayCommand]
+    private void RefreshHistory() => LoadHistoryRows();
+
+    private void LoadHistoryRows()
+    {
+        HistoryEntries.Clear();
+
+        var workspaceNames = Workspaces.ToDictionary(w => w.Id, w => w.Name);
+        foreach (var entry in _state.GetHistory())
+        {
+            var workspaceName = entry.WorkspaceId is { } id && workspaceNames.TryGetValue(id, out var name)
+                ? name
+                : entry.WorkspaceId?.ToString() ?? "全局";
+            HistoryEntries.Add(new HistoryRowViewModel(entry, workspaceName));
+        }
+    }
 
     // ---------- 事件处理 ----------
 
@@ -940,6 +2209,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             EngineStatus = statuses.Count == 0
                 ? "无活动会话"
                 : $"{statuses.Count} 个会话";
+
+            LoadHistoryRows();
         });
 
     private void OnHaltDetected(SafetyHalt halt) =>
@@ -948,6 +2219,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             ActiveHalt = halt;
             HaltDiagnosis = SafetyBridge.Diagnose(halt.Status, halt.LastError);
             StatusMessage = $"同步已暂停：{HaltDiagnosis.Title}";
+            LoadHistoryRows();
         });
 
     private void OnFileDropDetected(FileDropAlert alert) =>
@@ -957,6 +2229,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             StatusMessage =
                 $"检测到文件数骤降（{alert.Side}）：" +
                 $"{alert.PreviousFiles} → {alert.CurrentFiles}。{alert.Verdict.Reason}";
+            LoadHistoryRows();
         });
 
     private void OnEngineError(string message) =>
@@ -986,7 +2259,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         TypedConfirmation = string.Empty;
 
         OnPropertyChanged(nameof(HasPlan));
-        UnresolvedConflictCount = UnresolvedConflictCount;  // 空 setter + 读 getter 触发 INPC
+        RefreshConflictCount();
     }
 
     private void RefreshCommands()
@@ -1006,6 +2279,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         _opCts?.Dispose();
+        _claudeSessionProbeCts?.Cancel();
+        _claudeSessionProbeCts?.Dispose();
+        _remoteRootProbeCts?.Cancel();
+        _remoteRootProbeCts?.Dispose();
         _state.Dispose();
     }
 }

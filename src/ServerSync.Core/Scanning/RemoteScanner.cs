@@ -25,7 +25,8 @@ public sealed class RemoteScanner(ProcessRunner? runner = null)
         string remoteRoot,
         IReadOnlyList<string>? excludeRules = null,
         string? sshPath = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Action<ScanProgress>? progress = null)
     {
         var ssh = sshPath ?? ToolLocator.FindSsh()
             ?? throw new InvalidOperationException("未找到 ssh.exe");
@@ -41,8 +42,26 @@ public sealed class RemoteScanner(ProcessRunner? runner = null)
             findCmd,
         };
 
+        var streamedEntries = 0;
         var r = await _runner.RunAsync(
-            ssh, args, TimeSpan.FromMinutes(5), ct: ct).ConfigureAwait(false);
+            ssh,
+            args,
+            TimeSpan.FromMinutes(5),
+            onOutputLine: line =>
+            {
+                if (!LooksLikeFindRecord(line))
+                {
+                    return;
+                }
+
+                var count = Interlocked.Increment(ref streamedEntries);
+                if (progress is not null &&
+                    (count == 1 || count % 100 == 0))
+                {
+                    progress(new ScanProgress(count));
+                }
+            },
+            ct: ct).ConfigureAwait(false);
 
         // 目录不存在是正常情况（首包场景），返回空集而非报错
         if (!r.Success)
@@ -64,8 +83,238 @@ public sealed class RemoteScanner(ProcessRunner? runner = null)
         }
 
         var entries = ParseFindOutput(r.StdOut);
+        if (progress is not null && streamedEntries != entries.Count)
+        {
+            progress(new ScanProgress(entries.Count));
+        }
+
         return new RemoteScanResult(entries, RootExists: true, UsedFallback: false);
     }
+
+    /// <summary>
+    /// 顺序读取指定远端文件的 SHA-256。
+    ///
+    /// 只有差异计算选出的候选路径才会调用此方法；路径按长度分批，
+    /// 每批只建立一个 SSH 连接，避免对容器发起逐文件连接或并发哈希。
+    /// </summary>
+    public async Task<ContentHashResult> HashAsync(
+        string sshHost,
+        string remoteRoot,
+        IEnumerable<string> paths,
+        string? sshPath = null,
+        CancellationToken ct = default,
+        Action<ScanProgress>? progress = null)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+
+        var requested = paths
+            .Distinct(StringComparer.Ordinal)
+            .Select(ValidateRelativePath)
+            .ToList();
+        var hashes = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+
+        if (requested.Count == 0)
+        {
+            return new ContentHashResult(hashes, []);
+        }
+
+        var ssh = sshPath ?? ToolLocator.FindSsh()
+            ?? throw new InvalidOperationException("未找到 ssh.exe");
+
+        var hashed = 0;
+        foreach (var batch in SplitHashBatches(requested))
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var args = new List<string>
+            {
+                "-o", "BatchMode=yes",
+                "-o", "ConnectTimeout=10",
+                "-o", "ServerAliveInterval=30",
+                sshHost,
+                BuildHashCommand(remoteRoot, batch),
+            };
+
+            var result = await _runner.RunAsync(
+                ssh,
+                args,
+                TimeSpan.FromMinutes(5),
+                ct: ct).ConfigureAwait(false);
+
+            var parsedHashes = ParseHashOutput(result.StdOut);
+            foreach (var (path, hash) in parsedHashes)
+            {
+                hashes[path] = hash;
+                hashed++;
+                if (progress is not null && (hashed == 1 || hashed % 100 == 0))
+                {
+                    progress(new ScanProgress(hashed));
+                }
+            }
+
+            // 文件可能在 find 与哈希之间被删除，此时 sha256sum 会返回非零，
+            // 但已有的哈希仍然有效；只有完全没有结果时才把它视为环境错误。
+            if (!result.Success &&
+                !result.StdErr.Contains("No such file", StringComparison.OrdinalIgnoreCase) &&
+                !result.StdErr.Contains("cannot open", StringComparison.OrdinalIgnoreCase) &&
+                !result.StdErr.Contains("failed to open", StringComparison.OrdinalIgnoreCase) &&
+                parsedHashes.Count == 0)
+            {
+                throw new ProcessException($"远端内容校验失败：{result.Combined}", result);
+            }
+        }
+
+        if (progress is not null && hashed > 0 && hashed % 100 != 0)
+        {
+            progress(new ScanProgress(hashed));
+        }
+
+        var failed = requested
+            .Where(path => !hashes.ContainsKey(path))
+            .ToList();
+        return new ContentHashResult(hashes, failed);
+    }
+
+    /// <summary>构造远端哈希命令，兼容 GNU/Linux 的 sha256sum 与 macOS 的 shasum。</summary>
+    public static string BuildHashCommand(
+        string remoteRoot,
+        IEnumerable<string> relativePaths)
+    {
+        var paths = relativePaths
+            .Select(ValidateRelativePath)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (paths.Count == 0)
+        {
+            throw new ArgumentException("内容校验路径不能为空", nameof(relativePaths));
+        }
+
+        var quotedPaths = string.Join(
+            ' ',
+            paths.Select(path => ShellQuote(path)));
+        var root = ShellQuote(remoteRoot);
+
+        return $"cd {root} && " +
+               $"if command -v sha256sum >/dev/null 2>&1; then sha256sum -b -- {quotedPaths}; " +
+               $"elif command -v shasum >/dev/null 2>&1; then shasum -a 256 -- {quotedPaths}; " +
+               "else echo 'ServerSync: no SHA-256 utility found' >&2; exit 127; fi";
+    }
+
+    /// <summary>解析 sha256sum/shasum 的“哈希 + 路径”输出。</summary>
+    public static Dictionary<string, byte[]> ParseHashOutput(string stdout)
+    {
+        var result = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+
+        foreach (var rawLine in stdout.Split('\n'))
+        {
+            var line = rawLine.TrimEnd('\r');
+            if (line.Length < 66 || !IsHexDigest(line.AsSpan(0, 64)))
+            {
+                continue;
+            }
+
+            var pathStart = 64;
+            while (pathStart < line.Length && line[pathStart] == ' ')
+            {
+                pathStart++;
+            }
+
+            if (pathStart < line.Length && line[pathStart] == '*')
+            {
+                pathStart++;
+            }
+
+            if (pathStart >= line.Length)
+            {
+                continue;
+            }
+
+            var path = WinPath.Normalize(line[pathStart..]);
+            if (path.Length == 0)
+            {
+                continue;
+            }
+
+            try
+            {
+                result[path] = Convert.FromHexString(line[..64]);
+            }
+            catch (FormatException)
+            {
+                // IsHexDigest 已经过滤，这里只防止异常格式的单行中断整批解析。
+            }
+        }
+
+        return result;
+    }
+
+    private static bool IsHexDigest(ReadOnlySpan<char> value)
+    {
+        foreach (var c in value)
+        {
+            if (!char.IsAsciiHexDigit(c))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static IEnumerable<IReadOnlyList<string>> SplitHashBatches(
+        IReadOnlyList<string> paths)
+    {
+        // Windows CreateProcess 的命令行上限约为 32K；ssh 的远端命令还会
+        // 经过 ArgumentList 转换和引号转义，因此不能把批次做到 64K。
+        // 16K 为远端路径、中文文件名和转义预留足够余量，避免启动阶段报
+        // “文件名或扩展名太长”。批次仍按顺序执行，不会增加远端并发压力。
+        const int maxCommandLength = 16 * 1024;
+        var batch = new List<string>();
+        var length = 0;
+
+        foreach (var path in paths)
+        {
+            var additional = path.Length + 4;
+            if (batch.Count > 0 && length + additional > maxCommandLength)
+            {
+                yield return batch;
+                batch = [];
+                length = 0;
+            }
+
+            batch.Add(path);
+            length += additional;
+        }
+
+        if (batch.Count > 0)
+        {
+            yield return batch;
+        }
+    }
+
+    private static string ValidateRelativePath(string path)
+    {
+        var rawPath = path.Replace('\\', '/');
+        var rawParts = rawPath.Split('/', StringSplitOptions.None);
+        if (string.IsNullOrWhiteSpace(path) ||
+            rawPath.StartsWith("/", StringComparison.Ordinal) ||
+            rawParts.Any(part => part.Length == 0 || part is "." or ".."))
+        {
+            throw new ArgumentException($"远端内容校验路径不是有效的相对路径：{path}", nameof(path));
+        }
+
+        var normalized = WinPath.Normalize(rawPath);
+        if (normalized.Length == 0)
+        {
+            throw new ArgumentException($"远端内容校验路径不是有效的相对路径：{path}", nameof(path));
+        }
+
+        return normalized;
+    }
+
+    private static bool LooksLikeFindRecord(string line) =>
+        line.Length > 1 && line[1] == '\t' &&
+        line[0] is 'f' or 'd' or 'l';
 
     /// <summary>
     /// 构造远端命令。排除规则用 -prune 在远端就地过滤，避免传回无用数据。
@@ -77,7 +326,8 @@ public sealed class RemoteScanner(ProcessRunner? runner = null)
         var quotedRoot = ShellQuote(remoteRoot);
         var sb = new System.Text.StringBuilder();
 
-        sb.Append("cd ").Append(quotedRoot).Append(" && find . -mindepth 1");
+        // 不跨越工作区内部的挂载点，避免把容器挂载的巨大目录误当作项目内容递归扫描。
+        sb.Append("cd ").Append(quotedRoot).Append(" && find . -xdev -mindepth 1");
 
         // 内置排除必须始终生效
         var rules = (excludeRules ?? [])

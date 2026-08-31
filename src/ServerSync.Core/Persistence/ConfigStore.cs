@@ -49,9 +49,15 @@ public sealed class ConfigStore
 
                 var json = File.ReadAllText(candidate);
                 Config = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions) ?? new AppConfig();
+                var migrated = WorkspacePathMigration.Apply(Config);
 
                 if (candidate == ConfigPath)
                 {
+                    if (migrated)
+                    {
+                        Save();
+                    }
+
                     return;   // 主文件读取成功
                 }
 
@@ -160,20 +166,21 @@ public sealed class WorkspaceRepository(ConfigStore store)
     /// <summary>
     /// 从 ~/.ssh/config 的主机别名生成工作区草稿。
     /// 已存在同名工作区的主机跳过。
-    /// 远端路径 = {remoteRoot}/{<paramref name="claudeWorkingDir"/>}（默认 "claude"），
-    /// 即默认 RemotePath = "/srv/example/claude" —— workspace 与 claude 工具目录合一，
-    /// 不再用 host 名作为子目录（host 名仅用于 RemoteSessionId）。
+    /// 未显式指定子目录时，managed-example 的远端路径 = {remoteRoot}/claude，
+    /// 其它主机的远端路径 = {remoteRoot} 根目录，由用户再选择具体项目目录。
+    /// 本地路径和 tmux 会话仍按主机区分。
+    /// RemotePath 同时作为同步根和 Claude 工作目录，不再隐式追加其它主机目录。
     /// 已存在工作区的同名 RemotePath 跳过。
     /// </summary>
     public List<Workspace> BuildDraftsFromSshConfig(
         IReadOnlyList<string> hosts,
         string localRoot,
         string remoteRoot,
-        string claudeWorkingDir = "claude")
+        string? claudeWorkingDir = null,
+        IReadOnlyDictionary<string, string>? detectedRemoteRoots = null)
     {
         var existing = Workspaces.Select(w => w.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var drafts = new List<Workspace>();
-        var subdir = string.IsNullOrWhiteSpace(claudeWorkingDir) ? "claude" : claudeWorkingDir.Trim('/');
 
         foreach (var host in hosts)
         {
@@ -182,22 +189,47 @@ public sealed class WorkspaceRepository(ConfigStore store)
                 continue;
             }
 
-            var folder = host.ToLowerInvariant().Replace(' ', '-');
+            var folder = WorkspacePathMigration.SafeHostFolder(host);
+            var detectedRoot = remoteRoot;
+            if (detectedRemoteRoots is not null &&
+                (!detectedRemoteRoots.TryGetValue(host, out detectedRoot) ||
+                 string.IsNullOrWhiteSpace(detectedRoot)))
+            {
+                continue;
+            }
+
+            var browseRoot = WorkspacePathMigration.DefaultRemoteRoot(detectedRoot, host);
+            var remotePath = string.IsNullOrWhiteSpace(claudeWorkingDir)
+                ? WorkspacePathMigration.DefaultRemotePath(browseRoot, host)
+                : $"{browseRoot.TrimEnd('/')}/{claudeWorkingDir.Trim('/')}";
 
             drafts.Add(new Workspace
             {
                 Name = host,
                 SshHost = host,
                 LocalPath = Path.Combine(localRoot, folder),
-                // RemotePath = remoteRoot + "/" + subdir（默认 "claude"）
-                // 例：remoteRoot="/srv/example" + subdir="claude" → /srv/example/claude
-                RemotePath = $"{remoteRoot.TrimEnd('/')}/{subdir}",
+                RemoteRootPath = browseRoot,
+                // managed-example 预置已有 Claude 根目录，其它主机从 SSH 探测的根目录开始选择。
+                RemotePath = remotePath,
                 RemoteSessionId = $"crw-{folder}",
-                // Workspace 自身的 ClaudeWorkingDir 留空——RemotePath 已包含它，避免二次拼接
+                ClaudeCommand = WorkspacePathMigration.DefaultClaudeCommand(host),
+                // RemotePath 已经是实际工作目录，避免启动 Claude 时二次拼接。
                 ClaudeWorkingDir = string.Empty,
             });
         }
 
         return drafts;
     }
+
+    /// <summary>将 SSH 主机名转换为稳定且安全的工作区目录名。</summary>
+    internal static string SafeHostFolder(string raw) =>
+        WorkspacePathMigration.SafeHostFolder(raw);
+
+    /// <summary>
+    /// 兼容早期 Windows 版把主机名误写成远端目录的默认值，
+    /// 并清理 ClaudeWorkingDir="claude" 的重复拼接。
+    /// 只迁移已知的默认根路径，不改动用户自定义的其他远端路径。
+    /// </summary>
+    internal static bool MigrateLegacyWorkspacePaths(AppConfig config) =>
+        WorkspacePathMigration.Apply(config);
 }

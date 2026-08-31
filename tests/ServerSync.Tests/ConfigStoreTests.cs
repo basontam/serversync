@@ -1,6 +1,9 @@
+using System.Text.Json;
 using FluentAssertions;
 using ServerSync.Core.Models;
 using ServerSync.Core.Persistence;
+using ServicesConfigStore = ServerSync.Core.Services.ConfigStore;
+using ServicesWorkspaceRepository = ServerSync.Core.Services.WorkspaceRepository;
 using Xunit;
 
 namespace ServerSync.Tests;
@@ -30,7 +33,7 @@ public class ConfigStoreTests
     }
 
     [Fact]
-    public void BuildDraftsFromSshConfig_DefaultClaudeDir_AppendsClaudeToRemotePath()
+    public void BuildDraftsFromSshConfig_NonManagedDefaultsToWorkspaceRoot()
     {
         using var f = NewFixture();
         var drafts = f.Repo.BuildDraftsFromSshConfig(
@@ -44,9 +47,8 @@ public class ConfigStoreTests
         ws.SshHost.Should().Be("example-host");
         ws.LocalPath.Should().Be(@"C:\Users\example-user\ServerSync\example-host");
 
-        // 关键：RemotePath 不再用 host 作子目录，而是用 claude
-        // 这样导入即可与 Claude 工具目录合一
-        ws.RemotePath.Should().Be("/srv/example/claude");
+        // 非 managed-example 主机从 workspace 根目录开始，由用户再选择具体项目目录。
+        ws.RemotePath.Should().Be("/srv/example");
 
         // ClaudeWorkingDir 留空——RemotePath 已包含它，避免 BuildRemoteCommand 二次拼接
         ws.ClaudeWorkingDir.Should().BeEmpty();
@@ -54,7 +56,7 @@ public class ConfigStoreTests
     }
 
     [Fact]
-    public void BuildDraftsFromSshConfig_AppendsClaudeToStripsTrailingSlash()
+    public void BuildDraftsFromSshConfig_DefaultPathStripsTrailingSlash()
     {
         using var f = NewFixture();
         var drafts = f.Repo.BuildDraftsFromSshConfig(
@@ -62,11 +64,11 @@ public class ConfigStoreTests
             localRoot: "C:\\root",
             remoteRoot: "/srv/example/");   // 尾部斜杠
 
-        drafts[0].RemotePath.Should().Be("/srv/example/claude");
+        drafts[0].RemotePath.Should().Be("/srv/example");
     }
 
     [Fact]
-    public void BuildDraftsFromSshConfig_BlankClaudeDir_FallsBackToClaude()
+    public void BuildDraftsFromSshConfig_BlankClaudeDirUsesWorkspaceRoot()
     {
         using var f = NewFixture();
         var drafts = f.Repo.BuildDraftsFromSshConfig(
@@ -75,7 +77,7 @@ public class ConfigStoreTests
             remoteRoot: "/opt/ws",
             claudeWorkingDir: "");
 
-        drafts[0].RemotePath.Should().Be("/opt/ws/claude");
+        drafts[0].RemotePath.Should().Be("/opt/ws");
     }
 
     [Fact]
@@ -112,5 +114,128 @@ public class ConfigStoreTests
             claudeWorkingDir: "/claude/");
 
         drafts[0].RemotePath.Should().Be("/opt/ws/claude");
+    }
+
+    [Fact]
+    public void BuildDraftsFromSshConfig_ManagedUsesClaudeRoot_OtherHostsUseWorkspaceRoot()
+    {
+        using var f = NewFixture();
+
+        var drafts = f.Repo.BuildDraftsFromSshConfig(
+            hosts: ["managed-example", "example-secondary"],
+            localRoot: @"C:\Users\example-user\ServerSync",
+            remoteRoot: "/srv/example");
+
+        drafts.Select(ws => ws.RemotePath).Should().Equal(
+            "/srv/example/claude",
+            "/srv/example");
+        drafts.Select(ws => ws.LocalPath).Should().Equal(
+            @"C:\Users\example-user\ServerSync\managed-example",
+            @"C:\Users\example-user\ServerSync\example-secondary");
+    }
+
+    [Fact]
+    public void BuildDraftsFromSshConfig_UsesDetectedRootPerHost()
+    {
+        using var f = NewFixture();
+        var roots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["example-host"] = "/home/developer",
+            ["managed-example"] = "/home/ubuntu",
+        };
+
+        var drafts = f.Repo.BuildDraftsFromSshConfig(
+            hosts: ["example-host", "managed-example"],
+            localRoot: @"C:\Users\example-user\ServerSync",
+            remoteRoot: "",
+            detectedRemoteRoots: roots);
+
+        drafts.Select(ws => ws.RemoteRootPath).Should().Equal(
+            "/home/developer",
+            "/srv/example");
+        drafts.Select(ws => ws.RemotePath).Should().Equal(
+            "/home/developer",
+            "/srv/example/claude");
+    }
+
+    [Fact]
+    public void MigrateLegacyWorkspacePaths_RemovesImplicitClaudeSuffix()
+    {
+        var config = new AppConfig
+        {
+            Workspaces =
+            [
+                new Workspace
+                {
+                    Name = "managed-example",
+                    SshHost = "managed-example",
+                    LocalPath = @"C:\Users\example-user\ServerSync\managed-example",
+                    RemotePath = "/srv/example/managed-example",
+                    ClaudeWorkingDir = "claude",
+                },
+                new Workspace
+                {
+                    Name = "example-host",
+                    SshHost = "example-host",
+                    LocalPath = @"C:\Users\example-user\ServerSync\example-host",
+                    RemotePath = "/srv/example/example-host/claude",
+                    ClaudeWorkingDir = string.Empty,
+                },
+            ],
+        };
+
+        WorkspaceRepository.MigrateLegacyWorkspacePaths(config).Should().BeTrue();
+
+        config.Workspaces[0].EffectiveClaudePath
+            .Should().Be("/srv/example/claude");
+        config.Workspaces[0].ClaudeWorkingDir.Should().BeEmpty();
+        config.Workspaces[0].ClaudeCommand.Should().Be("claude-managed");
+        config.Workspaces[1].RemotePath
+            .Should().Be("/srv/example");
+        config.Workspaces[1].EffectiveClaudePath
+            .Should().Be("/srv/example");
+    }
+
+    [Fact]
+    public void ActiveWorkspaceRepository_MigratesLegacyWorkspacePaths()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"ssactivecfg-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+
+        var config = new AppConfig
+        {
+            Workspaces =
+            [
+                new Workspace
+                {
+                    Name = "managed-example",
+                    SshHost = "managed-example",
+                    LocalPath = @"C:\Users\example-user\ServerSync\managed-example",
+                    RemotePath = "/srv/example/managed-example",
+                    ClaudeWorkingDir = "claude",
+                },
+            ],
+        };
+
+        var path = Path.Combine(dir, "config.json");
+        File.WriteAllText(path, JsonSerializer.Serialize(config));
+
+        try
+        {
+            var repo = new ServicesWorkspaceRepository(new ServicesConfigStore(path));
+
+            repo.Current!.EffectiveClaudePath
+                .Should().Be("/srv/example/claude");
+            repo.Current.ClaudeWorkingDir.Should().BeEmpty();
+
+            var saved = JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(path))!;
+            saved.Workspaces[0].RemotePath
+                .Should().Be("/srv/example/claude");
+            saved.Workspaces[0].ClaudeWorkingDir.Should().BeEmpty();
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 }

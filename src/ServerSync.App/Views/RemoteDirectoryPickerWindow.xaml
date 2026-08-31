@@ -1,0 +1,89 @@
+<Window x:Class="ServerSync.App.Views.RemoteDirectoryPickerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="选择远端同步目录" Width="760" Height="560"
+        MinWidth="620" MinHeight="420"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource BgTertiary}"
+        FontFamily="Segoe UI, Microsoft YaHei UI">
+  <Grid Margin="16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <StackPanel Grid.Row="0">
+      <TextBlock Text="选择远端同步目录" FontSize="16" FontWeight="Medium" />
+      <TextBlock Margin="0,5,0,0" FontSize="11" Foreground="{StaticResource TextMuted}"
+                 Text="通过 SSH 浏览远端目录；单击选中，双击进入，创建目录需要点击“新建文件夹”。" />
+    </StackPanel>
+
+    <Grid Grid.Row="1" Margin="0,12,0,10">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="Auto" />
+      </Grid.ColumnDefinitions>
+      <TextBox x:Name="PathBox" Grid.Column="0"
+               Padding="8,6" FontFamily="Consolas, Microsoft YaHei UI"
+               ToolTip="输入绝对路径或 ~/ 路径后按 Enter 进入"
+               KeyDown="OnPathKeyDown" />
+      <Button x:Name="NavigateButton" Grid.Column="1" Content="进入"
+              Margin="8,0,0,0" Padding="12,5" Click="OnNavigateClick" />
+      <Button x:Name="ParentButton" Grid.Column="2" Content="上一级"
+              Margin="6,0,0,0" Padding="12,5" Click="OnParentClick" />
+    </Grid>
+
+    <Border Grid.Row="2" Background="{StaticResource BgPrimary}"
+            BorderBrush="{StaticResource BorderSoft}" BorderThickness="1"
+            CornerRadius="8" Padding="8">
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <TextBlock Text="当前目录下的文件夹" Margin="4,2,4,7"
+                   FontSize="11" Foreground="{StaticResource TextMuted}" />
+        <ListView x:Name="DirectoryList" Grid.Row="1"
+                  SelectionMode="Single"
+                  MouseDoubleClick="OnDirectoryDoubleClick"
+                  SelectionChanged="OnDirectorySelectionChanged">
+          <ListView.ItemTemplate>
+            <DataTemplate>
+              <StackPanel Orientation="Horizontal" Margin="2,3">
+                <TextBlock Text="▸" Foreground="{StaticResource AccentPush}" Margin="0,0,8,0" />
+                <TextBlock Text="{Binding Name}" />
+              </StackPanel>
+            </DataTemplate>
+          </ListView.ItemTemplate>
+        </ListView>
+      </Grid>
+    </Border>
+
+    <TextBlock x:Name="StatusText" Grid.Row="3" Margin="2,8,2,8"
+               FontSize="11" Foreground="{StaticResource TextMuted}"
+               TextTrimming="CharacterEllipsis" />
+
+    <Grid Grid.Row="4">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="Auto" />
+      </Grid.ColumnDefinitions>
+      <TextBox x:Name="NewDirectoryBox" Grid.Column="0"
+               Padding="8,6" ToolTip="仅允许字母、数字、点、下划线和短横线"
+               KeyDown="OnNewDirectoryKeyDown" />
+      <Button x:Name="CreateButton" Grid.Column="1" Content="新建文件夹"
+              Margin="8,0,0,0" Padding="12,5" Click="OnCreateClick" />
+      <Button x:Name="CancelButton" Grid.Column="2" Content="取消"
+              Margin="6,0,0,0" Padding="12,5" IsCancel="True" />
+      <Button x:Name="SelectButton" Grid.Column="3" Content="选择此目录"
+              Margin="6,0,0,0" Padding="12,5" IsDefault="True"
+              Click="OnSelectClick" />
+    </Grid>
+  </Grid>
+</Window>

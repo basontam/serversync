@@ -5,6 +5,7 @@
              xmlns:vm="clr-namespace:ServerSync.App.ViewModels"
              xmlns:v="clr-namespace:ServerSync.App.Views"
              xmlns:conv="clr-namespace:ServerSync.App.Converters"
+             xmlns:sys="clr-namespace:System;assembly=System.Runtime"
              ShutdownMode="OnExplicitShutdown">
   <Application.Resources>
 
@@ -23,16 +24,25 @@
     <x:Static x:Key="ArchiveFormatValues" Member="vm:EnumSources.ArchiveFormats" />
 
     <!-- ===== 配色（浅色主题） ===== -->
-    <SolidColorBrush x:Key="BgPrimary"    Color="#FFFFFF" />
-    <SolidColorBrush x:Key="BgSecondary"  Color="#F5F5F3" />
-    <SolidColorBrush x:Key="BgTertiary"   Color="#FAFAF8" />
-    <SolidColorBrush x:Key="BorderSoft"   Color="#E2E2DF" />
-    <SolidColorBrush x:Key="TextPrimary"  Color="#1F1F1E" />
-    <SolidColorBrush x:Key="TextMuted"    Color="#6B6B66" />
-    <SolidColorBrush x:Key="AccentPush"   Color="#185FA5" />
-    <SolidColorBrush x:Key="AccentPull"   Color="#1D9E75" />
-    <SolidColorBrush x:Key="AccentWarn"   Color="#BA7517" />
-    <SolidColorBrush x:Key="AccentDanger" Color="#A32D2D" />
+    <SolidColorBrush x:Key="BgPrimary"        Color="#FFFFFF" />
+    <SolidColorBrush x:Key="BgSecondary"      Color="#F3F8FF" />
+    <SolidColorBrush x:Key="BgTertiary"       Color="#F7FAFF" />
+    <SolidColorBrush x:Key="SidebarBackground" Color="#EAF3FF" />
+    <SolidColorBrush x:Key="SidebarSelected"  Color="#FFFFFF" />
+    <SolidColorBrush x:Key="ControlHover"     Color="#EDF5FF" />
+    <SolidColorBrush x:Key="BorderSoft"       Color="#D8E5F3" />
+    <SolidColorBrush x:Key="TextPrimary"      Color="#1F2937" />
+    <SolidColorBrush x:Key="TextMuted"        Color="#64748B" />
+    <SolidColorBrush x:Key="AccentPush"       Color="#2563EB" />
+    <SolidColorBrush x:Key="AccentPull"       Color="#0F9F74" />
+    <SolidColorBrush x:Key="AccentWarn"       Color="#B7791F" />
+    <SolidColorBrush x:Key="AccentDanger"     Color="#C24141" />
+    <!-- 轨道透明，只显示圆角滑块，避免滑块下方看起来像直角长条。 -->
+    <SolidColorBrush x:Key="ScrollTrack"        Color="#00000000" />
+    <SolidColorBrush x:Key="ScrollThumb"        Color="#CAD9E3" />
+    <SolidColorBrush x:Key="ScrollThumbHover"   Color="#B9CCD9" />
+    <SolidColorBrush x:Key="ScrollThumbPressed" Color="#A9C0CF" />
+    <SolidColorBrush x:Key="ScrollArrow"        Color="#B9CBD6" />
 
     <!-- ===== 基础样式 ===== -->
     <Style TargetType="TextBlock">
@@ -44,7 +54,7 @@
 
     <Style TargetType="Button">
       <Setter Property="Padding" Value="10,5" />
-      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Background" Value="{StaticResource BgPrimary}" />
       <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
       <Setter Property="BorderBrush" Value="{StaticResource BorderSoft}" />
       <Setter Property="BorderThickness" Value="1" />
@@ -58,13 +68,13 @@
                     Background="{TemplateBinding Background}"
                     BorderBrush="{TemplateBinding BorderBrush}"
                     BorderThickness="{TemplateBinding BorderThickness}"
-                    CornerRadius="6"
+                    CornerRadius="8"
                     Padding="{TemplateBinding Padding}">
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Bd" Property="Background" Value="{StaticResource BgSecondary}" />
+                <Setter TargetName="Bd" Property="Background" Value="{StaticResource ControlHover}" />
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter Property="Opacity" Value="0.4" />
@@ -81,12 +91,385 @@
       <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI" />
       <Setter Property="BorderBrush" Value="{StaticResource BorderSoft}" />
       <Setter Property="Background" Value="{StaticResource BgPrimary}" />
+      <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Border x:Name="Bd"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="8"
+                    Padding="{TemplateBinding Padding}">
+              <ScrollViewer x:Name="PART_ContentHost" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentPush}" />
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.5" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
 
     <Style TargetType="ComboBox">
       <Setter Property="FontSize" Value="12" />
       <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI" />
       <Setter Property="Padding" Value="6,4" />
+      <Setter Property="Background" Value="{StaticResource BgPrimary}" />
+      <Setter Property="Foreground" Value="{StaticResource TextPrimary}" />
+      <Setter Property="BorderBrush" Value="{StaticResource BorderSoft}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBox">
+            <Grid>
+              <Border x:Name="Outer"
+                      Background="{TemplateBinding Background}"
+                      BorderBrush="{TemplateBinding BorderBrush}"
+                      BorderThickness="{TemplateBinding BorderThickness}"
+                      CornerRadius="8"
+                      Padding="{TemplateBinding Padding}">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="26" />
+                  </Grid.ColumnDefinitions>
+                  <ContentPresenter Grid.Column="0"
+                                    Content="{TemplateBinding SelectionBoxItem}"
+                                    ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                    ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"
+                                    VerticalAlignment="Center"
+                                    HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" />
+                  <ToggleButton Grid.Column="1"
+                                Background="Transparent"
+                                BorderThickness="0"
+                                Focusable="False"
+                                IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                                ClickMode="Press">
+                    <Path Width="9" Height="5" HorizontalAlignment="Center"
+                          VerticalAlignment="Center" Stroke="{StaticResource TextMuted}"
+                          StrokeThickness="1.5" Data="M 0,0 L 4.5,4 L 9,0" />
+                  </ToggleButton>
+                </Grid>
+              </Border>
+              <Popup x:Name="Popup"
+                     Placement="Bottom"
+                     IsOpen="{TemplateBinding IsDropDownOpen}"
+                     AllowsTransparency="True"
+                     Focusable="False"
+                     StaysOpen="False"
+                     PopupAnimation="Slide">
+                <Border Background="{StaticResource BgPrimary}"
+                        BorderBrush="{StaticResource BorderSoft}" BorderThickness="1"
+                        CornerRadius="8" MinWidth="{TemplateBinding ActualWidth}"
+                        MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                  <ScrollViewer Margin="4,5" SnapsToDevicePixels="True">
+                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
+                  </ScrollViewer>
+                </Border>
+              </Popup>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                <Setter TargetName="Outer" Property="BorderBrush" Value="{StaticResource AccentPush}" />
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Outer" Property="BorderBrush" Value="{StaticResource AccentPush}" />
+              </Trigger>
+              <Trigger Property="HasItems" Value="False">
+                <Setter TargetName="Popup" Property="Height" Value="95" />
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.5" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="Padding" Value="8,5" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ComboBoxItem">
+            <Border x:Name="Bd" Background="Transparent" CornerRadius="6"
+                    Padding="{TemplateBinding Padding}">
+              <ContentPresenter />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{StaticResource ControlHover}" />
+              </Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{StaticResource BgSecondary}" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- 滚动条：保持 Codex 风格的浅色轨道与细圆角滑块。 -->
+    <Style x:Key="ScrollBarRepeatButtonStyle" TargetType="RepeatButton">
+      <Setter Property="OverridesDefaultStyle" Value="True" />
+      <Setter Property="Focusable" Value="False" />
+      <Setter Property="IsTabStop" Value="False" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RepeatButton">
+            <Border Background="Transparent" />
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="ScrollBarArrowButtonStyle" TargetType="RepeatButton">
+      <Setter Property="OverridesDefaultStyle" Value="True" />
+      <Setter Property="Focusable" Value="False" />
+      <Setter Property="IsTabStop" Value="False" />
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RepeatButton">
+            <Border Background="Transparent">
+              <ContentPresenter HorizontalAlignment="Center"
+                                VerticalAlignment="Center" />
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="ScrollBarThumbStyle" TargetType="Thumb">
+      <Setter Property="OverridesDefaultStyle" Value="True" />
+      <Setter Property="Focusable" Value="False" />
+      <Setter Property="IsTabStop" Value="False" />
+      <Setter Property="SnapsToDevicePixels" Value="True" />
+      <Setter Property="Background" Value="{StaticResource ScrollThumb}" />
+      <Setter Property="ClipToBounds" Value="False" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Thumb">
+            <Border x:Name="ThumbShape"
+                    Margin="1"
+                    CornerRadius="8"
+                    Background="{TemplateBinding Background}"
+                    SnapsToDevicePixels="True" />
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="ThumbShape" Property="Background"
+                        Value="{StaticResource ScrollThumbHover}" />
+              </Trigger>
+              <Trigger Property="IsDragging" Value="True">
+                <Setter TargetName="ThumbShape" Property="Background"
+                        Value="{StaticResource ScrollThumbPressed}" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="RoundedScrollBarStyle" TargetType="ScrollBar">
+      <Setter Property="OverridesDefaultStyle" Value="True" />
+      <Setter Property="Width" Value="16" />
+      <Setter Property="Height" Value="Auto" />
+      <!-- 滚动条必须位于 ScrollViewer 内容之上，避免列表内容遮住滑块下端。 -->
+      <Setter Property="Panel.ZIndex" Value="100" />
+      <Setter Property="Background" Value="{StaticResource ScrollTrack}" />
+      <Setter Property="Foreground" Value="{StaticResource ScrollThumb}" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Grid Background="{TemplateBinding Background}"
+                  ClipToBounds="False">
+              <Grid.RowDefinitions>
+                <RowDefinition x:Name="StartArrowRow" Height="14" />
+                <RowDefinition x:Name="TrackRow" Height="*" />
+                <RowDefinition x:Name="EndArrowRow" Height="14" />
+              </Grid.RowDefinitions>
+              <RepeatButton x:Name="LineDecreaseButton"
+                            Grid.Row="0"
+                            Command="{x:Static ScrollBar.LineUpCommand}"
+                            CommandTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
+                            Style="{StaticResource ScrollBarArrowButtonStyle}">
+                <Path Data="M 0,5 L 4,0 L 8,5 Z"
+                      Fill="{StaticResource ScrollArrow}"
+                      Stretch="None" />
+              </RepeatButton>
+              <RepeatButton x:Name="LineIncreaseButton"
+                            Grid.Row="2"
+                            Command="{x:Static ScrollBar.LineDownCommand}"
+                            CommandTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
+                            Style="{StaticResource ScrollBarArrowButtonStyle}">
+                <Path Data="M 0,0 L 4,5 L 8,0 Z"
+                      Fill="{StaticResource ScrollArrow}"
+                      Stretch="None" />
+              </RepeatButton>
+              <Track x:Name="PART_Track"
+                     Grid.Row="1"
+                     Focusable="False"
+                     ClipToBounds="False"
+                     Orientation="{TemplateBinding Orientation}"
+                     IsDirectionReversed="True">
+                <Track.Resources>
+                  <!-- 与滑块样式的最小尺寸保持一致，避免 Track 仍按 16px 槽位定位 44px 滑块。 -->
+                  <sys:Double x:Key="{x:Static SystemParameters.VerticalScrollBarButtonHeightKey}">88</sys:Double>
+                  <sys:Double x:Key="{x:Static SystemParameters.HorizontalScrollBarButtonWidthKey}">48</sys:Double>
+                </Track.Resources>
+                <Track.DecreaseRepeatButton>
+                  <RepeatButton x:Name="DecreaseButton"
+                                Command="{x:Static ScrollBar.PageUpCommand}"
+                                CommandTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
+                                Visibility="Collapsed"
+                                Style="{StaticResource ScrollBarRepeatButtonStyle}" />
+                </Track.DecreaseRepeatButton>
+                <Track.Thumb>
+                  <v:ScrollBarThumb x:Name="Thumb" Panel.ZIndex="10"
+                                    Style="{StaticResource ScrollBarThumbStyle}" />
+                </Track.Thumb>
+                <Track.IncreaseRepeatButton>
+                  <RepeatButton x:Name="IncreaseButton"
+                                Command="{x:Static ScrollBar.PageDownCommand}"
+                                CommandTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
+                                Visibility="Collapsed"
+                                Style="{StaticResource ScrollBarRepeatButtonStyle}" />
+                </Track.IncreaseRepeatButton>
+              </Track>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="Orientation" Value="Vertical">
+                <Setter TargetName="Thumb" Property="MinWidth" Value="8" />
+                <Setter TargetName="Thumb" Property="MinHeight" Value="44" />
+              </Trigger>
+              <Trigger Property="Orientation" Value="Horizontal">
+                <Setter TargetName="StartArrowRow" Property="Height" Value="0" />
+                <Setter TargetName="EndArrowRow" Property="Height" Value="0" />
+                <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False" />
+                <Setter TargetName="LineDecreaseButton" Property="Visibility" Value="Collapsed" />
+                <Setter TargetName="LineIncreaseButton" Property="Visibility" Value="Collapsed" />
+                <Setter TargetName="DecreaseButton" Property="Command"
+                        Value="{x:Static ScrollBar.PageLeftCommand}" />
+                <Setter TargetName="IncreaseButton" Property="Command"
+                        Value="{x:Static ScrollBar.PageRightCommand}" />
+                <Setter TargetName="Thumb" Property="MinWidth" Value="24" />
+                <Setter TargetName="Thumb" Property="MinHeight" Value="8" />
+                <Setter TargetName="Thumb" Property="Tag" Value="Horizontal" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers>
+        <Trigger Property="Orientation" Value="Horizontal">
+          <Setter Property="Width" Value="Auto" />
+          <Setter Property="Height" Value="12" />
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+
+    <!-- 普通 ScrollViewer 使用同一套圆角滚动条。 -->
+    <Style TargetType="ScrollBar"
+           BasedOn="{StaticResource RoundedScrollBarStyle}" />
+
+    <!--
+      GridView/ListView 的系统模板会直接创建滚动条，不能只依赖隐式 ScrollBar 样式。
+      这里复用 GridView 的官方模板结构，并显式指定圆角滚动条，避免滑块被系统模板裁成
+      “上圆下平”的半截形状，同时保留表头与内容的横向滚动同步。
+    -->
+    <Style x:Key="{x:Static GridView.GridViewScrollViewerStyleKey}"
+           TargetType="ScrollViewer">
+      <Setter Property="Focusable" Value="False" />
+      <Setter Property="ClipToBounds" Value="False" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollViewer">
+            <Grid Background="{TemplateBinding Background}"
+                  ClipToBounds="False"
+                  SnapsToDevicePixels="True">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+              </Grid.RowDefinitions>
+              <DockPanel Margin="{TemplateBinding Padding}">
+                <ScrollViewer DockPanel.Dock="Top"
+                              HorizontalScrollBarVisibility="Hidden"
+                              VerticalScrollBarVisibility="Hidden"
+                              Focusable="False">
+                  <GridViewHeaderRowPresenter Margin="2,0,2,0"
+                                              Columns="{Binding Path=TemplatedParent.View.Columns, RelativeSource={RelativeSource TemplatedParent}}"
+                                              ColumnHeaderContainerStyle="{Binding Path=TemplatedParent.View.ColumnHeaderContainerStyle, RelativeSource={RelativeSource TemplatedParent}}"
+                                              ColumnHeaderTemplate="{Binding Path=TemplatedParent.View.ColumnHeaderTemplate, RelativeSource={RelativeSource TemplatedParent}}"
+                                              ColumnHeaderTemplateSelector="{Binding Path=TemplatedParent.View.ColumnHeaderTemplateSelector, RelativeSource={RelativeSource TemplatedParent}}"
+                                              ColumnHeaderStringFormat="{Binding Path=TemplatedParent.View.ColumnHeaderStringFormat, RelativeSource={RelativeSource TemplatedParent}}"
+                                              AllowsColumnReorder="{Binding Path=TemplatedParent.View.AllowsColumnReorder, RelativeSource={RelativeSource TemplatedParent}}"
+                                              ColumnHeaderContextMenu="{Binding Path=TemplatedParent.View.ColumnHeaderContextMenu, RelativeSource={RelativeSource TemplatedParent}}"
+                                              ColumnHeaderToolTip="{Binding Path=TemplatedParent.View.ColumnHeaderToolTip, RelativeSource={RelativeSource TemplatedParent}}"
+                                              SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}" />
+                </ScrollViewer>
+                <ScrollContentPresenter x:Name="PART_ScrollContentPresenter"
+                                        KeyboardNavigation.DirectionalNavigation="Local"
+                                        Content="{TemplateBinding Content}"
+                                        ContentTemplate="{TemplateBinding ContentTemplate}"
+                                        CanContentScroll="{TemplateBinding CanContentScroll}"
+                                        SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}" />
+              </DockPanel>
+              <ScrollBar x:Name="PART_HorizontalScrollBar"
+                         Style="{StaticResource RoundedScrollBarStyle}"
+                         Panel.ZIndex="20"
+                         Orientation="Horizontal"
+                         Grid.Row="1"
+                         Minimum="0.0"
+                         Maximum="{TemplateBinding ScrollableWidth}"
+                         ViewportSize="{TemplateBinding ViewportWidth}"
+                         Value="{Binding Path=HorizontalOffset, RelativeSource={RelativeSource TemplatedParent}, Mode=OneWay}"
+                         Visibility="{TemplateBinding ComputedHorizontalScrollBarVisibility}"
+                         Cursor="Arrow" />
+              <ScrollBar x:Name="PART_VerticalScrollBar"
+                         Style="{StaticResource RoundedScrollBarStyle}"
+                         Panel.ZIndex="30"
+                         Orientation="Vertical"
+                         Grid.Column="1"
+                         Minimum="0.0"
+                         Maximum="{TemplateBinding ScrollableHeight}"
+                         ViewportSize="{TemplateBinding ViewportHeight}"
+                         Value="{Binding Path=VerticalOffset, RelativeSource={RelativeSource TemplatedParent}, Mode=OneWay}"
+                         Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"
+                         Cursor="Arrow" />
+              <DockPanel Grid.Column="1"
+                         Grid.Row="1"
+                         Panel.ZIndex="0"
+                         Background="{StaticResource ScrollTrack}"
+                         IsHitTestVisible="False"
+                         LastChildFill="False">
+                <Rectangle DockPanel.Dock="Left"
+                           Width="1"
+                           Fill="{StaticResource BgPrimary}"
+                           Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}" />
+                <Rectangle DockPanel.Dock="Top"
+                           Height="1"
+                           Fill="{StaticResource BgPrimary}"
+                           Visibility="{TemplateBinding ComputedHorizontalScrollBarVisibility}" />
+              </DockPanel>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
 
     <Style TargetType="GridViewColumnHeader">
@@ -112,16 +495,16 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="RadioButton">
-            <Border x:Name="Bd" Background="Transparent" CornerRadius="6"
+            <Border x:Name="Bd" Background="Transparent" CornerRadius="8"
                     Padding="12,8">
               <ContentPresenter VerticalAlignment="Center" />
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Bd" Property="Background" Value="#EDEDEA" />
+                <Setter TargetName="Bd" Property="Background" Value="{StaticResource ControlHover}" />
               </Trigger>
               <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="Bd" Property="Background" Value="{StaticResource BgPrimary}" />
+                <Setter TargetName="Bd" Property="Background" Value="{StaticResource SidebarSelected}" />
                 <Setter Property="FontWeight" Value="Medium" />
               </Trigger>
             </ControlTemplate.Triggers>

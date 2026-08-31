@@ -156,6 +156,7 @@ public class MutagenJsonParserTests
         var s = MutagenBridge.ParseSessions(json)[0];
 
         s.HasConflicts.Should().BeTrue();
+        s.CanReuseForReadOnlyScan.Should().BeFalse();
         s.Conflicts.Should().HaveCount(1);
         s.ConflictCount.Should().Be(4);            // 1 已报告 + 3 被截断
         s.Conflicts![0].Root.Should().Be("config/app.yaml");
@@ -281,6 +282,7 @@ public class MutagenJsonParserTests
         s.Status.Should().Be(MutagenModes.Status.Watching);
         s.Paused.Should().BeFalse();
         s.IsHalted.Should().BeFalse();
+        s.CanReuseForReadOnlyScan.Should().BeTrue();
 
         // 字段提升：successfulCycles 在顶层
         s.SuccessfulCycles.Should().Be(3UL);
@@ -316,6 +318,7 @@ public class MutagenJsonParserTests
 
         s.Status.Should().Be(MutagenModes.Status.Transitioning);
         s.SuccessfulCycles.Should().Be(0UL);        // 键缺失 → 默认 0
+        s.CanReuseForReadOnlyScan.Should().BeFalse();
 
         s.Beta.Connected.Should().BeTrue();
         s.Beta.Directories.Should().Be(1UL);
@@ -341,5 +344,36 @@ public class MutagenJsonParserTests
         verdict.DroppedCount.Should().Be(2UL);
         verdict.DroppedRatio.Should().Be(1.0);
         verdict.IsSuspicious.Should().BeTrue();     // 比例 100% 触发
+    }
+
+    [Fact]
+    public void ExcludedConflictsAndProblemsAlsoBlockSnapshotReuse()
+    {
+        var session = new MutagenSession
+        {
+            Mode = MutagenModes.TwoWaySafe,
+            Status = MutagenModes.Status.Watching,
+            SuccessfulCycles = 1,
+            ExcludedConflicts = 1,
+            Alpha = new MutagenEndpoint
+            {
+                Connected = true,
+                Scanned = true,
+                Files = 1,
+                TotalFileSize = 1,
+                ExcludedScanProblems = 1,
+            },
+            Beta = new MutagenEndpoint
+            {
+                Connected = true,
+                Scanned = true,
+                Files = 1,
+                TotalFileSize = 1,
+            },
+        };
+
+        session.HasConflicts.Should().BeTrue();
+        session.Alpha.HasProblems.Should().BeTrue();
+        session.CanReuseForReadOnlyScan.Should().BeFalse();
     }
 }

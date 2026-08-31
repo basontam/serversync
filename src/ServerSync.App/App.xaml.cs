@@ -1,5 +1,7 @@
 using System.IO;
+using System.Threading;
 using System.Windows;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using Hardcodet.Wpf.TaskbarNotification;
 using ServerSync.App.ViewModels;
@@ -9,6 +11,14 @@ namespace ServerSync.App;
 
 public partial class App : Application
 {
+    private const string SingleInstanceMutexName = "Local\\ServerSync.SingleInstance.v1";
+    private const string ActivationEventName = "Local\\ServerSync.Activate.v1";
+    private const int SwRestore = 9;
+
+    private Mutex? _singleInstanceMutex;
+    private EventWaitHandle? _activationEvent;
+    private Thread? _activationThread;
+    private volatile bool _isExiting;
     private TaskbarIcon? _tray;
     private MainViewModel? _mainVm;
     private MainWindow? _mainWindow;
@@ -21,6 +31,13 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        if (!TryBecomeSingleInstance())
+        {
+            SignalExistingInstance();
+            Shutdown();
+            return;
+        }
+
         base.OnStartup(e);
 
         // 三通道崩溃诊断。托盘应用后台跑 SessionMonitor 轮询 + 各种 SFTP 操作，
@@ -50,6 +67,7 @@ public partial class App : Application
             _ = _mainVm.StartMonitoringCommand.ExecuteAsync(null);
         }
 
+        StartActivationListener();
         _startupCompleted = true;
     }
 
@@ -71,18 +89,110 @@ public partial class App : Application
         }
 
         _mainWindow.Activate();
+        _mainWindow.Topmost = true;
+        _mainWindow.Topmost = false;
+        _mainWindow.Focus();
+
+        var handle = new WindowInteropHelper(_mainWindow).Handle;
+        if (handle != IntPtr.Zero)
+        {
+            ShowWindow(handle, SwRestore);
+            SetForegroundWindow(handle);
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _isExiting = true;
+        _activationEvent?.Set();
+        _activationThread?.Join(TimeSpan.FromSeconds(1));
+
         if (_mainVm is not null)
         {
             _mainVm.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
 
         _tray?.Dispose();
+        _activationEvent?.Dispose();
+        _singleInstanceMutex?.Dispose();
         base.OnExit(e);
     }
+
+    private bool TryBecomeSingleInstance()
+    {
+        _singleInstanceMutex = new Mutex(
+            initiallyOwned: true,
+            name: SingleInstanceMutexName,
+            createdNew: out var createdNew);
+
+        if (createdNew)
+        {
+            _activationEvent = new EventWaitHandle(
+                initialState: false,
+                mode: EventResetMode.AutoReset,
+                name: ActivationEventName,
+                createdNew: out _);
+            return true;
+        }
+
+        _singleInstanceMutex.Dispose();
+        _singleInstanceMutex = null;
+        return false;
+    }
+
+    private static void SignalExistingInstance()
+    {
+        // 首个进程可能刚拿到互斥量，给它一点时间完成激活信号的创建。
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            try
+            {
+                using var activationEvent = EventWaitHandle.OpenExisting(ActivationEventName);
+                activationEvent.Set();
+                return;
+            }
+            catch (WaitHandleCannotBeOpenedException)
+            {
+                Thread.Sleep(25);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return;
+            }
+        }
+    }
+
+    private void StartActivationListener()
+    {
+        if (_activationEvent is null)
+        {
+            return;
+        }
+
+        _activationThread = new Thread(() =>
+        {
+            while (!_isExiting && _activationEvent.WaitOne())
+            {
+                if (_isExiting)
+                {
+                    break;
+                }
+
+                Dispatcher.BeginInvoke(new Action(ShowMainWindow));
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "ServerSync 单实例激活监听"
+        };
+        _activationThread.Start();
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 }
 
 /// <summary>

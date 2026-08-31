@@ -78,7 +78,7 @@ LICENSE 原文（已逐字核实）：
 **但需在 P0 阶段实测验证**（约半天）：
 - 自建纯 MIT 版（省 `--sspl`）能否正常工作
 - 对 `managed-example` / `example-host` 做一次真实双向同步
-- 单向模式（`--sync-mode=one-way-safe`）能否满足"镜像"语义
+- 单向模式（`--mode=one-way-safe`）能否满足"镜像"语义
 - `--ignore` 规则能否覆盖现有 exclude 列表
 - 冲突状态能否从 CLI/gRPC 稳定读出并映射到我们的裁决 UI
 

@@ -69,15 +69,16 @@ public sealed class HealthService(ProcessRunner? runner = null)
                 [new HealthCheckItem("SSH 连接", false, "未找到 ssh.exe")]);
         }
 
-        // 原版是串行三连发；改并发提速，结果语义不变
+        // 三项检查仍并行调度，但 ProcessRunner 会把 ssh.exe 调用逐个排队，
+        // 避免启动体检时和扫描/会话探测叠加远端压力。
         var sshTask = RunSsh(ssh, ws, "echo ok", TimeSpan.FromSeconds(10), ct);
         var dirTask = RunSsh(
             ssh, ws,
-            $"test -d {RemoteScanner.ShellQuote(ws.RemotePath)}",
+            $"test -d {RemoteScanner.ShellQuote(ws.EffectiveClaudePath)}",
             TimeSpan.FromSeconds(10), ct);
         var authTask = RunSsh(
             ssh, ws,
-            $"{RemoteScanner.ShellQuote(ws.ClaudeCommand)} auth status",
+            BuildClaudeAuthCommand(ws),
             TimeSpan.FromSeconds(20), ct);
 
         await Task.WhenAll(sshTask, dirTask, authTask).ConfigureAwait(false);
@@ -103,7 +104,7 @@ public sealed class HealthService(ProcessRunner? runner = null)
         {
             new("SSH 连接", sshOk, sshOk ? ws.SshHost : "不可达"),
             new("远端目录", sshOk && dirOk,
-                !sshOk ? "未检查" : dirOk ? ws.RemotePath : $"缺失 {ws.RemotePath}"),
+                !sshOk ? "未检查" : dirOk ? ws.EffectiveClaudePath : $"缺失 {ws.EffectiveClaudePath}"),
             new("Claude 登录", authLooksOk, authSummary),
         };
 
@@ -162,6 +163,36 @@ public sealed class HealthService(ProcessRunner? runner = null)
         output.Contains($"\"loggedIn\": {literal}", StringComparison.Ordinal) ||
         output.Contains($"\"loggedIn\":{literal}", StringComparison.Ordinal);
 
+    /// <summary>
+    /// 构造 Claude 登录检查命令。
+    ///
+    /// 常规主机直接执行 Claude；managed-example 使用 claude-managed 对应的受控容器入口，
+    /// 才能读取容器内保存的登录凭据。包装器不存在时仍保留普通主机的直接执行路径。
+    /// </summary>
+    internal static string BuildClaudeAuthCommand(Workspace ws)
+    {
+        if (string.Equals(ws.ClaudeCommand.Trim(), "claude-managed", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(ws.ClaudeCommand.Trim(), "/usr/local/bin/claude-managed", StringComparison.OrdinalIgnoreCase))
+        {
+            // claude-managed 本身只是把参数转交给 run-managed-claude；健康检查使用
+            // 无交互 sudo 直接调用同一包装器，避免把快捷命令误当成容器内命令。
+            return
+                "if test -x /usr/local/bin/claude-managed; then " +
+                "if command -v sudo >/dev/null 2>&1; then " +
+                "sudo -n /usr/local/bin/run-managed-claude claude auth status; " +
+                "else echo 'Claude runtime wrapper requires sudo' >&2; exit 78; fi; " +
+                "else echo '未找到 managed-example 的 claude-managed 入口' >&2; exit 127; fi";
+        }
+
+        var command = RemoteScanner.ShellQuote(ws.ClaudeCommand);
+        return
+            "if test -x /usr/local/bin/run-managed-claude; then " +
+            "if command -v sudo >/dev/null 2>&1; then " +
+            $"sudo -n /usr/local/bin/run-managed-claude {command} auth status; " +
+            "else echo 'Claude runtime wrapper requires sudo' >&2; exit 78; fi; " +
+            $"else {command} auth status; fi";
+    }
+
     /// <summary>提取文本中首个配平的 { ... } 块。</summary>
     public static string? ExtractFirstJson(string text)
     {
@@ -193,7 +224,7 @@ public sealed class HealthService(ProcessRunner? runner = null)
         return null;
     }
 
-    private static async Task<ProcessResult?> RunSsh(
+    private async Task<ProcessResult?> RunSsh(
         string ssh, Workspace ws, string remoteCommand, TimeSpan timeout, CancellationToken ct)
     {
         var args = new List<string>
@@ -207,7 +238,7 @@ public sealed class HealthService(ProcessRunner? runner = null)
 
         try
         {
-            return await new ProcessRunner().RunAsync(ssh, args, timeout, ct: ct)
+            return await _runner.RunAsync(ssh, args, timeout, ct: ct)
                 .ConfigureAwait(false);
         }
         catch (ProcessException)
@@ -256,6 +287,30 @@ public sealed class RemoteDirectoryBrowser(ProcessRunner? runner = null)
             .Where(x => x.Length > 0)
             .ToList();
     }
+
+    /// <summary>创建工作区实际使用的远端目录，不移动旧目录中的已有数据。</summary>
+    public async Task EnsurePathAsync(
+        Workspace ws,
+        string? sshPath = null,
+        CancellationToken ct = default)
+    {
+        var ssh = sshPath ?? ToolLocator.FindSsh()
+            ?? throw new InvalidOperationException("未找到 ssh.exe");
+
+        var command = BuildEnsurePathCommand(ws);
+        var r = await _runner.RunAsync(
+            ssh, ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", ws.SshHost, command],
+            TimeSpan.FromSeconds(20), ct: ct).ConfigureAwait(false);
+
+        if (!r.Success)
+        {
+            throw new ProcessException($"创建远端工作区失败：{r.Combined}", r);
+        }
+    }
+
+    /// <summary>生成创建远端工作区目录的安全命令。</summary>
+    internal static string BuildEnsurePathCommand(Workspace ws) =>
+        $"mkdir -p {RemoteScanner.ShellQuote(ws.EffectiveClaudePath)}";
 
     /// <summary>
     /// 在 <paramref name="ws"/>.RemotePath 下创建子目录（项目目录），

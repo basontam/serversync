@@ -146,8 +146,8 @@ public sealed record LaunchResult(bool Success, string? WorkspaceName, string? M
 /// 拉起 ttmux 并关联远端 Claude 会话。
 ///
 /// 双层 tmux：本地 ttmux 管窗口布局，远端 tmux 管会话持久化。
-/// 断线重连后 `tmux new-session -A` 会 attach 回原会话，Claude 上下文不丢
-/// —— 这正是原版 macOS 上 cmux 承担的角色。
+/// 断线重连后会 attach 回原会话，Claude 上下文不丢；如果原会话只剩 shell，
+/// 则在同一个远端 tmux 会话里重新执行当前选择的 Claude 恢复命令。
 /// </summary>
 public sealed class TtmuxLauncher(
     string? ttmuxPath = null,
@@ -190,13 +190,18 @@ public sealed class TtmuxLauncher(
         //    ttmux 侧若未实现该方法，降级为 new_workspace + send_keys。
         try
         {
-            await _client.CallAsync("run_workspace", new
+            var response = await _client.CallAsync("run_workspace", new
             {
                 name = wsName,
                 reuse = true,
                 cwd = ws.LocalPath,
                 cmd = command,
             }, TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+
+            if (GetCommandWarning(response) is { } warning)
+            {
+                return LaunchResult.Fail($"ttmux 未发送远端 Claude 命令：{warning}");
+            }
 
             await TrySelectWorkspaceAsync(wsName, ct).ConfigureAwait(false);
             return LaunchResult.Ok(wsName);
@@ -224,23 +229,27 @@ public sealed class TtmuxLauncher(
             await WaitForPipeAsync(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
         }
 
-        // 远程 Shell 与 Claude 工作目录一致（workspace/claude 子目录）
-        var subdir = string.IsNullOrWhiteSpace(ws.ClaudeWorkingDir) ? "claude" : ws.ClaudeWorkingDir.Trim('/');
-        var claudeDir = subdir.Length == 0 ? ws.RemotePath : $"{ws.RemotePath.TrimEnd('/')}/{subdir}";
+        // 远端 Shell 与 Claude 使用同一个实际工作目录。
+        var claudeDir = ws.EffectiveClaudePath;
         var remote =
             $"mkdir -p {Q(claudeDir)} && cd {Q(claudeDir)} && exec bash";
-        var command = $"ssh -t {Q(ws.SshHost)} {Q(remote)}";
+        var command = BuildPowerShellSshCommand(ws.SshHost, remote);
         var wsName = $"{ws.EffectiveTtmuxWorkspace}/shell";
 
         try
         {
-            await _client.CallAsync("run_workspace", new
+            var response = await _client.CallAsync("run_workspace", new
             {
                 name = wsName,
                 reuse = true,
                 cwd = ws.LocalPath,
                 cmd = command,
             }, TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+
+            if (GetCommandWarning(response) is { } warning)
+            {
+                return LaunchResult.Fail($"ttmux 未发送远端 Shell 命令：{warning}");
+            }
 
             return LaunchResult.Ok(wsName);
         }
@@ -256,9 +265,8 @@ public sealed class TtmuxLauncher(
 
     /// <summary>
     /// 构造远端命令。远端 tmux 保证会话持久化。
-    /// 默认 `cd <RemotePath>` 启动 claude——BuildDraftsFromSshConfig 已将 RemotePath
-    /// 设为 `{remoteRoot}/claude`（默认），即 `workspace/claude` 一体化：既作同步根
-    /// 也作 Claude 工作目录。ClaudeWorkingDir 留空避免二次拼接。
+    /// RemotePath 是同步根和 Claude 工作目录；如果显式配置 ClaudeWorkingDir，
+    /// 才会在其下创建/进入子目录。
     /// 若需 Claude 跑在 RemotePath 之下的子目录（如多项目场景），由工作区编辑
     /// 设 Workspace.ClaudeWorkingDir 单独指定；此时该子目录须**已经**被同步
     /// 下来（建议提前在 Mutagen 会话里建好）。
@@ -268,25 +276,30 @@ public sealed class TtmuxLauncher(
         var sessionId = SafeTmuxId(
             string.IsNullOrWhiteSpace(ws.RemoteSessionId) ? ws.Name : ws.RemoteSessionId);
 
-        // 多项目场景：ClaudeWorkingDir 非空 → 在 RemotePath 下的子目录里启动
-        var subdir = string.IsNullOrWhiteSpace(ws.ClaudeWorkingDir)
-            ? null
-            : ws.ClaudeWorkingDir.Trim('/');
-        var hasSubdir = subdir is { Length: > 0 };
-        var claudeDir = hasSubdir
-            ? $"{ws.RemotePath.TrimEnd('/')}/{subdir}"
-            : ws.RemotePath;
+        var claudeDir = ws.EffectiveClaudePath;
+        var claudeCommand = BuildClaudeLaunchCommand(
+            ws.ClaudeCommand, ws.ClaudeSessionId);
 
-        var tmuxCwd = hasSubdir ? $"-c {Q(claudeDir)} " : string.Empty;
+        // `tmux new-session -A ... <command>` 在会话已存在时会直接 attach，
+        // 完全忽略 <command>。这会导致旧会话只剩 shell 时，点击“恢复”看似
+        // 成功但 Claude 根本没有被重新启动。仅在 pane 确实是 shell 时发送
+        // 当前命令；若 Claude/容器仍在运行则只 attach，避免中断远端会话。
+        var relaunchCommand = $"cd {Q(claudeDir)} && {claudeCommand}";
         var runCommand =
-            $"exec tmux new-session -A -s {Q(sessionId)} {tmuxCwd}{Q(ws.ClaudeCommand)}";
+            $"if tmux has-session -t {Q(sessionId)} 2>/dev/null; then " +
+            $"pane=$(tmux display-message -p -t {Q(sessionId)} '#{{pane_id}}|#{{pane_current_command}}'); " +
+            "paneId=${pane%%|*}; paneCommand=${pane#*|}; " +
+            "case \"$paneCommand\" in " +
+            "bash|sh|dash|zsh|fish|pwsh|powershell|cmd|cmd.exe) " +
+            $"tmux send-keys -t \"$paneId\" {Q(relaunchCommand)} C-m ;; " +
+            "esac; " +
+            $"exec tmux attach-session -t {Q(sessionId)}; " +
+            "else " +
+            $"exec tmux new-session -s {Q(sessionId)} -c {Q(claudeDir)} {Q(claudeCommand)}; fi";
 
-        var remote =
-            hasSubdir
-                ? $"mkdir -p {Q(claudeDir)} && {runCommand}"
-                : runCommand;
+        var remote = $"mkdir -p {Q(claudeDir)} && {runCommand}";
 
-        return $"ssh -t {Q(ws.SshHost)} {Q(remote)}";
+        return BuildPowerShellSshCommand(ws.SshHost, remote);
     }
 
     /// <summary>tmux 会话名只允许字母数字与 - _，其余替换。</summary>
@@ -305,6 +318,40 @@ public sealed class TtmuxLauncher(
     /// <summary>POSIX shell 单引号转义。</summary>
     public static string Q(string value) =>
         "'" + value.Replace("'", @"'\''", StringComparison.Ordinal) + "'";
+
+    /// <summary>
+    /// 构造远端 Claude 启动命令。
+    /// managed-example 等受控主机需要通过 run-managed-claude 才能进入已登录的容器；
+    /// 普通主机没有该包装器时直接执行 Claude。
+    /// </summary>
+    internal static string BuildClaudeLaunchCommand(
+        string claudeCommand,
+        string? claudeSessionId = null)
+    {
+        var resume = string.IsNullOrWhiteSpace(claudeSessionId)
+            ? string.Empty
+            : $" --resume {Q(claudeSessionId.Trim())}";
+
+        // managed-example 的 claude-managed 是远端主机上的受控容器入口脚本，不能在容器内
+        // 直接查找同名命令，也不能绕过它改用裸 claude。
+        if (string.Equals(claudeCommand.Trim(), "claude-managed", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(claudeCommand.Trim(), "/usr/local/bin/claude-managed", StringComparison.OrdinalIgnoreCase))
+        {
+            return
+                "if test -x /usr/local/bin/claude-managed; then " +
+                $"exec /usr/local/bin/claude-managed{resume}; " +
+                "else echo '未找到 managed-example 的 claude-managed 入口' >&2; exit 127; fi";
+        }
+
+        var command = Q(claudeCommand);
+
+        return
+            "if test -x /usr/local/bin/run-managed-claude; then " +
+            "if command -v sudo >/dev/null 2>&1; then " +
+            $"exec sudo -n /usr/local/bin/run-managed-claude {command}{resume}; " +
+            "else echo 'Claude runtime wrapper requires sudo' >&2; exit 78; fi; " +
+            $"else exec {command}{resume}; fi";
+    }
 
     private async Task TrySelectWorkspaceAsync(string wsName, CancellationToken ct)
     {
@@ -341,10 +388,10 @@ public sealed class TtmuxLauncher(
                 await Task.Delay(WorkspaceReadyDelay, ct).ConfigureAwait(false);
             }
 
-            // 命令已在 BuildRemoteCommand 里完成 POSIX 引用，
-            // 空格/中文/单引号都已安全，此处直接原样送入即可。
+            // 命令已完成远端 POSIX 引用和本地 PowerShell 引用，
+            // 空格/单引号都已安全，此处直接写入当前 pane。
             await _client.CallAsync(
-                "send_keys", new { keys = command + "\n" },
+                "send_keys", new { keys = command + "\r" },
                 TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
 
             var note = existed
@@ -435,6 +482,31 @@ public sealed class TtmuxLauncher(
         ex.Code == -32601 ||
         ex.Message.Contains("Method not found", StringComparison.OrdinalIgnoreCase) ||
         ex.Message.Contains("not found", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// ttmux 的 Windows pane 默认是 PowerShell。
+    /// 远端命令内部仍使用 POSIX 单引号，但最外层必须使用 PowerShell 的单引号转义，
+    /// 不能把 POSIX 的 '\'' 直接当作 PowerShell 引号。
+    /// </summary>
+    internal static string BuildPowerShellSshCommand(string host, string remoteCommand) =>
+        $"ssh -t {PowerShellQuote(host)} {PowerShellQuote(remoteCommand)}";
+
+    internal static string PowerShellQuote(string value) =>
+        "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
+
+    /// <summary>读取 ttmux run_workspace 返回的“命令未发送”告警。</summary>
+    internal static string? GetCommandWarning(JsonElement? response)
+    {
+        if (!response.HasValue || response.Value.ValueKind != JsonValueKind.Object ||
+            !response.Value.TryGetProperty("warning", out var warning) ||
+            warning.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        var text = warning.GetString()?.Trim();
+        return string.IsNullOrEmpty(text) ? null : text;
+    }
 
     private bool TryStartTtmux()
     {

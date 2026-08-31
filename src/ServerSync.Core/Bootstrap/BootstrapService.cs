@@ -278,23 +278,38 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
         var tarPsi = new System.Diagnostics.ProcessStartInfo
         {
             FileName = tar,
-            Arguments = $"-xzf - -C {QuoteWin(tmp)}",
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
+            RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
         };
+        // 使用 ArgumentList 传递目录，避免中文路径、空格或引号被 Windows
+        // 命令行解析成错误的目标目录。
+        tarPsi.ArgumentList.Add("-xzf");
+        tarPsi.ArgumentList.Add("-");
+        tarPsi.ArgumentList.Add("-C");
+        tarPsi.ArgumentList.Add(tmp);
         using var tarProc = System.Diagnostics.Process.Start(tarPsi)
             ?? throw new BootstrapException("TAR_START", "tar 启动失败");
 
         var pump = sshProc.StandardOutput.BaseStream.CopyToAsync(
             tarProc.StandardInput.BaseStream, 81920, ct);
         var stderr = sshProc.StandardError.ReadToEndAsync(ct);
+        // 必须持续读取 tar 的输出和错误流，否则目录较大时可能因管道满而
+        // 假死；错误流也必须展示给用户，才能区分路径、权限和压缩流问题。
+        var tarStdout = tarProc.StandardOutput.ReadToEndAsync(ct);
+        var tarStderr = tarProc.StandardError.ReadToEndAsync(ct);
 
         await pump.ConfigureAwait(false);
         tarProc.StandardInput.Close();
         await tarProc.WaitForExitAsync(ct).ConfigureAwait(false);
         await sshProc.WaitForExitAsync(ct).ConfigureAwait(false);
+
+        _ = await tarStdout.ConfigureAwait(false);
+        var tarError = await tarStderr.ConfigureAwait(false);
 
         if (sshProc.ExitCode != 0)
         {
@@ -304,13 +319,22 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
 
         if (tarProc.ExitCode != 0)
         {
-            throw new BootstrapException("LOCAL_TAR", $"本地解压失败（exit={tarProc.ExitCode}）");
+            throw new BootstrapException("LOCAL_TAR",
+                FormatLocalTarFailure(tarProc.ExitCode, tarError));
         }
 
         Report(progress, BootstrapPhase.Extracting, "统计解压结果…", completedItems: 1, totalItems: 1);
 
         var scanned = new LocalScanner().Scan(tmp, null, ct: ct);
         return (scanned.FileCount, scanned.DirCount, scanned.TotalBytes);
+    }
+
+    internal static string FormatLocalTarFailure(int exitCode, string? detail)
+    {
+        var text = detail?.Trim();
+        return string.IsNullOrWhiteSpace(text)
+            ? $"本地解压失败（exit={exitCode}）"
+            : $"本地解压失败（exit={exitCode}）：{text}";
     }
 
     /// <summary>zip / 7z：远端打包落盘 → 整包下载（进度精确）→ 解压 → manifest 还原。</summary>

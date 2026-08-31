@@ -1,4 +1,5 @@
 using FluentAssertions;
+using ServerSync.Core.Models;
 using ServerSync.Core.Observability;
 using Xunit;
 
@@ -62,6 +63,58 @@ public class HealthServiceTests
         // 提取到的 JSON 块解析失败 → 按原版兜底 "Logged in"
         HealthService.ClaudeAuthSummary("\"loggedIn\": true {broken")
             .Should().Be("Logged in");
+
+    [Fact]
+    public void AuthCommand_PrefersContainerWrapperWhenAvailable()
+    {
+        var ws = new Workspace
+        {
+            Name = "managed-example",
+            SshHost = "managed-example",
+            LocalPath = "C:\\workspace\\managed-example",
+            RemotePath = "/srv/example/managed-example",
+        };
+
+        var command = HealthService.BuildClaudeAuthCommand(ws);
+
+        command.Should().Contain("sudo -n /usr/local/bin/run-managed-claude");
+        command.Should().Contain("'claude' auth status");
+        command.Should().Contain("else 'claude' auth status; fi");
+    }
+
+    [Fact]
+    public void AuthCommand_ManagedManagedLauncherUsesTheSameContainerWrapper()
+    {
+        var ws = new Workspace
+        {
+            Name = "managed-example",
+            SshHost = "managed-example",
+            LocalPath = "C:\\workspace\\managed-example",
+            RemotePath = "/srv/example/claude",
+            ClaudeCommand = "claude-managed",
+        };
+
+        var command = HealthService.BuildClaudeAuthCommand(ws);
+
+        command.Should().Contain("/usr/local/bin/claude-managed");
+        command.Should().Contain("sudo -n /usr/local/bin/run-managed-claude claude auth status");
+        command.Should().NotContain("run-managed-claude 'claude-managed'");
+    }
+
+    [Fact]
+    public void EnsurePathCommand_UsesEffectiveClaudePath()
+    {
+        var ws = new Workspace
+        {
+            Name = "managed-example",
+            SshHost = "managed-example",
+            LocalPath = "C:\\workspace\\managed-example",
+            RemotePath = "/srv/example/managed-example",
+        };
+
+        RemoteDirectoryBrowser.BuildEnsurePathCommand(ws)
+            .Should().Be("mkdir -p '/srv/example/managed-example'");
+    }
 
     // ---------- ExtractFirstJson ----------
 

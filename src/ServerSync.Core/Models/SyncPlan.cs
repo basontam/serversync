@@ -26,6 +26,14 @@ public sealed record FileChange(
 {
     /// <summary>用户在差异列表里临时勾掉。</summary>
     public bool IsExcluded { get; set; }
+
+    /// <summary>
+    /// 双端都相对共同基线修改且按最新 mtime 选定了源端。
+    /// 执行前需要先移走目标端旧文件，再让同步引擎把源端内容补回，
+    /// 否则 Mutagen 仍可能把它判为冲突。
+    /// </summary>
+    public bool RequiresTargetReset { get; init; }
+
 }
 
 public sealed class ConflictItem
@@ -80,10 +88,14 @@ public sealed class SyncPlan
 
     public SafetyReport Safety { get; init; } = new();
 
-    /// <summary>只要有未裁决冲突或安全检查未通过，就不能执行。</summary>
+    /// <summary>
+    /// 只有明确选择“本地覆盖远端”或“远端覆盖本地”时才能执行；
+    /// KeepBoth/Skip 当前没有安全、可验证的落地方式，不能伪装成已处理。
+    /// </summary>
     public bool CanExecute =>
         Safety.Level != SafetyLevel.Blocked &&
-        Conflicts.All(c => c.Resolution != ConflictResolution.Unresolved);
+        Conflicts.All(c => c.Resolution is
+            ConflictResolution.KeepLocal or ConflictResolution.KeepRemote);
 
     public int AddCount => Changes.Count(c => c.Kind == ChangeKind.Add);
 

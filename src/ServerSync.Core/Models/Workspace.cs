@@ -20,7 +20,11 @@ public sealed class SyncOptions
     public double BaselineInvalidRatio { get; set; } = 0.80;
 
     // ---- 比对 ----
-    public ChecksumPolicy Checksum { get; set; } = ChecksumPolicy.SizeAndTime;
+    /// <summary>
+    /// 默认使用按需内容校验：只有需要消除歧义的同路径文件才读取哈希。
+    /// 这样不会把“跨端时间不同”误判为冲突，也不会每次重读整个工作区。
+    /// </summary>
+    public ChecksumPolicy Checksum { get; set; } = ChecksumPolicy.Checksum;
 
     /// <summary>仅作用于跨端比较，绝不用于与基线比较。见规格 §5.4。</summary>
     public int ModifyWindowSeconds { get; set; } = 1;
@@ -35,6 +39,7 @@ public sealed class SyncOptions
 
     /// <summary>Mutagen 状态轮询间隔（秒）。</summary>
     public int PollIntervalSeconds { get; set; } = 2;
+
 }
 
 public sealed class CustomCommand
@@ -66,14 +71,24 @@ public sealed class Workspace
 
     public required string RemotePath { get; set; }
 
+    /// <summary>
+    /// SSH 登录用户的远端根目录，用于浏览子目录。
+    /// 它与 RemotePath 分开保存：RemotePath 是实际同步目录，
+    /// RemoteRootPath 是探测到的浏览根，避免选择子目录后丢失根目录。
+    /// </summary>
+    public string RemoteRootPath { get; set; } = string.Empty;
+
     public string ClaudeCommand { get; set; } = "claude";
 
+    /// <summary>Claude Code 对话会话 ID；为空时启动新会话。</summary>
+    public string ClaudeSessionId { get; set; } = string.Empty;
+
     /// <summary>
-    /// Claude 工作的子目录名（相对 <see cref="RemotePath"/>）。默认 "claude"，
-    /// 完整工作目录 = <c>{RemotePath}/{ClaudeWorkingDir}</c>。原版默认 cd <RemotePath>，
-    /// 这版默认 cd <RemotePath>/claude 作为项目级工作区（tmux new-session -A 用 -c 设初始工作目录）。
+    /// Claude 工作的可选子目录名（相对 <see cref="RemotePath"/>）。
+    /// 留空时直接使用 RemotePath；RemotePath 本身就是同步根和 Claude 工作目录。
+    /// 只有明确配置子目录时，才会使用 <c>{RemotePath}/{ClaudeWorkingDir}</c>。
     /// </summary>
-    public string ClaudeWorkingDir { get; set; } = "claude";
+    public string ClaudeWorkingDir { get; set; } = string.Empty;
 
     /// <summary>远端 tmux 会话名，用于断线重连接回 Claude 会话。</summary>
     public string RemoteSessionId { get; set; } = string.Empty;
@@ -98,6 +113,18 @@ public sealed class Workspace
 
     public string EffectiveTtmuxWorkspace =>
         string.IsNullOrWhiteSpace(TtmuxWorkspace) ? $"serversync/{Name}" : TtmuxWorkspace;
+
+    /// <summary>Claude 实际运行目录；留空子目录时不改变 RemotePath。</summary>
+    public string EffectiveClaudePath
+    {
+        get
+        {
+            var subdir = ClaudeWorkingDir?.Trim('/');
+            return string.IsNullOrWhiteSpace(subdir)
+                ? RemotePath
+                : $"{RemotePath.TrimEnd('/')}/{subdir}";
+        }
+    }
 
     public static readonly string[] DefaultExcludes =
     [

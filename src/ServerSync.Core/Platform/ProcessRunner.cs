@@ -29,8 +29,11 @@ public sealed record ProcessResult(
 
 public sealed class ProcessException : Exception
 {
-    public ProcessException(string message, ProcessResult? result = null)
-        : base(message)
+    public ProcessException(
+        string message,
+        ProcessResult? result = null,
+        Exception? innerException = null)
+        : base(message, innerException)
     {
         Result = result;
     }
@@ -47,6 +50,10 @@ public sealed class ProcessException : Exception
 /// </summary>
 public sealed class ProcessRunner
 {
+    // 同一个客户端内的 SSH 操作统一排队，避免启动扫描、体检、会话探测时
+    // 同时拉起多个 ssh.exe，减少 Windows 进程启动抖动和远端容器压力。
+    private static readonly SemaphoreSlim SshProcessGate = new(1, 1);
+
     public async Task<ProcessResult> RunAsync(
         string executable,
         IReadOnlyList<string> arguments,
@@ -74,6 +81,22 @@ public sealed class ProcessRunner
         if (!string.IsNullOrEmpty(workingDirectory))
         {
             psi.WorkingDirectory = workingDirectory;
+        }
+        else
+        {
+            // 如果启动器的当前目录已被移动或删除，Process.Start 会把它误报为
+            // “找不到文件”。使用应用目录作为稳定回退目录。
+            try
+            {
+                if (!Directory.Exists(Environment.CurrentDirectory))
+                {
+                    psi.WorkingDirectory = AppContext.BaseDirectory;
+                }
+            }
+            catch
+            {
+                psi.WorkingDirectory = AppContext.BaseDirectory;
+            }
         }
 
         using var process = new Process { StartInfo = psi };
@@ -110,17 +133,48 @@ public sealed class ProcessRunner
             onOutputLine?.Invoke(e.Data);
         };
 
-        try
+        var sshGateHeld = false;
+        if (IsSshExecutable(executable))
         {
-            process.Start();
-        }
-        catch (Exception ex)
-        {
-            throw new ProcessException($"无法启动进程 {executable}：{ex.Message}");
+            await SshProcessGate.WaitAsync(ct).ConfigureAwait(false);
+            sshGateHeld = true;
         }
 
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
+        try
+        {
+            Exception? startException = null;
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                try
+                {
+                    process.Start();
+                    startException = null;
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    startException = ex;
+                    if (attempt == 1 || !IsStartRetryable(ex))
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(200, ct).ConfigureAwait(false);
+                }
+            }
+
+            if (startException is not null)
+            {
+                var directory = string.IsNullOrWhiteSpace(psi.WorkingDirectory)
+                    ? Environment.CurrentDirectory
+                    : psi.WorkingDirectory;
+                throw new ProcessException(
+                    $"无法启动进程 {executable}（工作目录：{directory}；文件存在：{File.Exists(executable)}；已重试 1 次）：{startException.Message}",
+                    innerException: startException);
+            }
+
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
 
         using var timeoutCts = new CancellationTokenSource();
         if (timeout.HasValue)
@@ -158,13 +212,28 @@ public sealed class ProcessRunner
             errText = stderr.ToString();
         }
 
-        return new ProcessResult(
-            executable,
-            arguments,
-            outText.TrimEnd(),
-            errText.TrimEnd(),
-            process.ExitCode);
+            return new ProcessResult(
+                executable,
+                arguments,
+                outText.TrimEnd(),
+                errText.TrimEnd(),
+                process.ExitCode);
+        }
+        finally
+        {
+            if (sshGateHeld)
+            {
+                SshProcessGate.Release();
+            }
+        }
     }
+
+    private static bool IsSshExecutable(string executable) =>
+        string.Equals(Path.GetFileName(executable), "ssh.exe", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsStartRetryable(Exception exception) =>
+        exception is System.ComponentModel.Win32Exception or
+            FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException;
 
     private static void TryKillTree(Process process)
     {

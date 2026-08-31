@@ -167,6 +167,16 @@ public class BootstrapServiceTests : IDisposable
         bool exists, bool empty, bool hasBaseline, bool expected) =>
         BootstrapService.NeedsBootstrap(exists, empty, hasBaseline).Should().Be(expected);
 
+    [Fact]
+    public void FormatLocalTarFailure_IncludesTarDiagnostic()
+    {
+        BootstrapService.FormatLocalTarFailure(1, "tar: Cannot open: Permission denied")
+            .Should().Be("本地解压失败（exit=1）：tar: Cannot open: Permission denied");
+
+        BootstrapService.FormatLocalTarFailure(1, "  \r\n")
+            .Should().Be("本地解压失败（exit=1）");
+    }
+
     // ---------- 进度加权 ----------
 
     [Fact]
