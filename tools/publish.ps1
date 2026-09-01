@@ -2,17 +2,23 @@
 # 用法: powershell -File tools/publish.ps1
 # 产物: dist/ServerSync-<版本>-win-x64/  目录 + 同名 .zip
 
-$ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root "dist"
 
 # 0. 杀掉可能占着 dist 旧 exe 的旧进程（GenerateBundle 无法覆盖）
+# 临时用 Continue：前面清理步骤不能因不存在而中止
+$ErrorActionPreference = "Continue"
 Write-Host "`n[0/4] 清理旧进程..."
 Get-Process -Name ServerSync -ErrorAction SilentlyContinue | ForEach-Object {
     try { Stop-Process -Id $_.Id -Force; Write-Host "  已停止 PID=$($_.Id)" }
     catch { }
 }
 Start-Sleep -Seconds 1
+Remove-Item "$outDir" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item "$zipPath" -Force -ErrorAction SilentlyContinue
+
+# 之后真正失败的步骤（publish / 压缩）才要 Stop
+$ErrorActionPreference = "Stop"
 
 # 版本号从 csproj 读取
 $csproj = Get-Content "$root\src\ServerSync.App\ServerSync.App.csproj" -Raw
