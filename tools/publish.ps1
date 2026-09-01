@@ -6,6 +6,14 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root "dist"
 
+# 0. 杀掉可能占着 dist 旧 exe 的旧进程（GenerateBundle 无法覆盖）
+Write-Host "`n[0/4] 清理旧进程..."
+Get-Process -Name ServerSync -ErrorAction SilentlyContinue | ForEach-Object {
+    try { Stop-Process -Id $_.Id -Force; Write-Host "  已停止 PID=$($_.Id)" }
+    catch { }
+}
+Start-Sleep -Seconds 1
+
 # 版本号从 csproj 读取
 $csproj = Get-Content "$root\src\ServerSync.App\ServerSync.App.csproj" -Raw
 if ($csproj -notmatch "<Version>([\d.]+)</Version>") { throw "csproj 缺少 <Version>" }
