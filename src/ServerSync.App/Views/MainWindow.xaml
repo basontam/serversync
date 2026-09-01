@@ -390,10 +390,24 @@
               </Grid>
               <TextBlock FontSize="11" Foreground="{StaticResource TextMuted}"
                          TextWrapping="Wrap"
-                         Text="扫描远端根目录下的一级子目录，选择后 RemotePath 设为 根/子目录（保存工作区后生效）" />
-              <ComboBox Margin="0,8,0,0"
-                        ItemsSource="{Binding RemoteSubdirs}"
-                        SelectedItem="{Binding SelectedRemoteSubdir}" />
+                         Text="扫描远端根目录下的一级子目录（项目目录）。选择已有项目或新建一个。RemotePath 设为 根/项目名（保存工作区后生效）" />
+              <Grid Margin="0,8,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ComboBox Grid.Column="0"
+                          ItemsSource="{Binding RemoteSubdirs}"
+                          SelectedItem="{Binding SelectedRemoteSubdir}" />
+                <TextBox Grid.Column="1" Width="140" Margin="6,0,0,0"
+                         Text="{Binding NewSubdirName, UpdateSourceTrigger=PropertyChanged}"
+                         ToolTip="输入新项目名（仅 ASCII 字母数字 . _ -）" />
+              </Grid>
+              <Button Content="新建项目子目录"
+                      Command="{Binding CreateRemoteSubdirCommand}"
+                      Margin="0,6,0,0" Padding="10,3" FontSize="12"
+                      HorizontalAlignment="Right"
+                      IsEnabled="{Binding CanOperate}" />
             </StackPanel>
           </Border>
 

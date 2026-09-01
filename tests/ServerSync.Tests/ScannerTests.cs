@@ -2,6 +2,7 @@ using FluentAssertions;
 using ServerSync.Core.Models;
 using ServerSync.Core.Platform;
 using ServerSync.Core.Scanning;
+using ServerSync.Core.Observability;
 using ServerSync.Core.Terminal;
 using Xunit;
 
@@ -563,4 +564,40 @@ public class TtmuxLauncherTests
     [Fact]
     public void EffectiveTtmuxWorkspace_NamespacesByDefault() =>
         Ws().EffectiveTtmuxWorkspace.Should().Be("serversync/my project");
+
+    // ----- RemoteDirectoryBrowser.CreateSubdirAsync -----
+
+    // ----- RemoteDirectoryBrowser.ValidateSubdirName / CreateSubdirAsync -----
+    // 参数校验抽到静态同步方法 ValidateSubdirName，便于直接 Assert.Throws 捕获
+    // （xUnit 禁止 Assert.Throws 接收 async lambda）。ssh 缺失等异步错误走 ThrowsAsync。
+
+    [Fact]
+    public void ValidateSubdirName_RejectsEmpty() =>
+        Xunit.Assert.Throws<ArgumentException>(
+            () => RemoteDirectoryBrowser.ValidateSubdirName(""));
+
+    [Fact]
+    public void ValidateSubdirName_RejectsWhitespace() =>
+        Xunit.Assert.Throws<ArgumentException>(
+            () => RemoteDirectoryBrowser.ValidateSubdirName("   "));
+
+    [Theory]
+    [InlineData("sub/with/slash")]
+    [InlineData("with space")]
+    [InlineData("with$danger")]
+    [InlineData("中文")]
+    public void ValidateSubdirName_RejectsInvalidChars(string name) =>
+        Xunit.Assert.Throws<ArgumentException>(
+            () => RemoteDirectoryBrowser.ValidateSubdirName(name));
+
+    [Theory]
+    [InlineData("my-project")]
+    [InlineData("project.v2")]
+    [InlineData("a")]
+    [InlineData("test_underscore")]
+    public void ValidateSubdirName_AcceptsValidName(string name) =>
+        RemoteDirectoryBrowser.ValidateSubdirName(name);   // 不抛即可
+
+    // CreateSubdirAsync 的"合法名字→走 IO 流程"在真机测试覆盖（需要 managed-example 免密），
+    // 这里只测 ValidateSubdirName 同步校验。
 }

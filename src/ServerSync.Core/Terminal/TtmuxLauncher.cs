@@ -256,22 +256,35 @@ public sealed class TtmuxLauncher(
 
     /// <summary>
     /// 构造远端命令。远端 tmux 保证会话持久化。
-    /// 默认 cd <RemotePath>/<see cref="Workspace.ClaudeWorkingDir"/>（默认子目录 "claude"），
-    /// 完整工作目录作为 tmux new-session 的 -c 初始工作目录，不依赖 shell 启动命令的 cwd。
+    /// 默认 `cd <RemotePath>` 启动 claude——BuildDraftsFromSshConfig 已将 RemotePath
+    /// 设为 `{remoteRoot}/claude`（默认），即 `workspace/claude` 一体化：既作同步根
+    /// 也作 Claude 工作目录。ClaudeWorkingDir 留空避免二次拼接。
+    /// 若需 Claude 跑在 RemotePath 之下的子目录（如多项目场景），由工作区编辑
+    /// 设 Workspace.ClaudeWorkingDir 单独指定；此时该子目录须**已经**被同步
+    /// 下来（建议提前在 Mutagen 会话里建好）。
     /// </summary>
     public static string BuildRemoteCommand(Workspace ws)
     {
         var sessionId = SafeTmuxId(
             string.IsNullOrWhiteSpace(ws.RemoteSessionId) ? ws.Name : ws.RemoteSessionId);
 
-        var subdir = string.IsNullOrWhiteSpace(ws.ClaudeWorkingDir) ? "claude" : ws.ClaudeWorkingDir.Trim('/');
-        var claudeDir = subdir.Length == 0 ? ws.RemotePath : $"{ws.RemotePath.TrimEnd('/')}/{subdir}";
+        // 多项目场景：ClaudeWorkingDir 非空 → 在 RemotePath 下的子目录里启动
+        var subdir = string.IsNullOrWhiteSpace(ws.ClaudeWorkingDir)
+            ? null
+            : ws.ClaudeWorkingDir.Trim('/');
+        var hasSubdir = subdir is { Length: > 0 };
+        var claudeDir = hasSubdir
+            ? $"{ws.RemotePath.TrimEnd('/')}/{subdir}"
+            : ws.RemotePath;
 
+        var tmuxCwd = hasSubdir ? $"-c {Q(claudeDir)} " : string.Empty;
         var runCommand =
-            $"exec tmux new-session -A -s {Q(sessionId)} -c {Q(claudeDir)} {Q(ws.ClaudeCommand)}";
+            $"exec tmux new-session -A -s {Q(sessionId)} {tmuxCwd}{Q(ws.ClaudeCommand)}";
 
         var remote =
-            $"mkdir -p {Q(claudeDir)} && {runCommand}";
+            hasSubdir
+                ? $"mkdir -p {Q(claudeDir)} && {runCommand}"
+                : runCommand;
 
         return $"ssh -t {Q(ws.SshHost)} {Q(remote)}";
     }

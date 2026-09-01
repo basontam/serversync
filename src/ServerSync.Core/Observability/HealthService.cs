@@ -256,4 +256,57 @@ public sealed class RemoteDirectoryBrowser(ProcessRunner? runner = null)
             .Where(x => x.Length > 0)
             .ToList();
     }
+
+    /// <summary>
+    /// 在 <paramref name="ws"/>.RemotePath 下创建子目录（项目目录），
+    /// 立即作为新 RemotePath 候选供 UI 选择。原 ProjectSubdirs 工作流：
+    /// 扫描根 → 选已有 / 输入新名字 → 创建 → 选中新目录。
+    /// </summary>
+    public async Task CreateSubdirAsync(
+        Workspace ws,
+        string name,
+        string? sshPath = null,
+        CancellationToken ct = default)
+    {
+        // 参数校验委托给静态同步方法 —— 让异常在 async 状态机之前抛出，
+        // 便于测试用 `Assert.Throws<ArgumentException>` 捕获（xUnit 不允许 Throws 接收 async lambda）。
+        ValidateSubdirName(name);
+
+        var ssh = sshPath ?? ToolLocator.FindSsh()
+            ?? throw new InvalidOperationException("未找到 ssh.exe");
+
+        var safe = name.Trim().Replace('/', '-').Replace(' ', '_');
+        var target = $"{ws.RemotePath.TrimEnd('/')}/{safe}";
+        var cmd = $"mkdir -p {RemoteScanner.ShellQuote(target)}";
+
+        var r = await _runner.RunAsync(
+            ssh, ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", ws.SshHost, cmd],
+            TimeSpan.FromSeconds(20), ct: ct).ConfigureAwait(false);
+
+        if (!r.Success)
+        {
+            throw new ProcessException($"创建远端子目录失败：{r.Combined}", r);
+        }
+    }
+
+    /// <summary>
+    /// 同步参数校验：子目录名非空且仅含 ASCII 字母数字 . _ -（防止 SSH 命令注入）。
+    /// 静态+同步便于测试，且让 async 调用方在 await 之前抛出 ArgumentException。
+    /// </summary>
+    public static void ValidateSubdirName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            throw new ArgumentException("子目录名不能为空", nameof(name));
+        }
+
+        foreach (var c in name)
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-'))
+            {
+                throw new ArgumentException(
+                    $"子目录名含非法字符 '{c}'，仅允许 ASCII 字母数字 . _ -", nameof(name));
+            }
+        }
+    }
 }

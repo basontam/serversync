@@ -274,6 +274,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [ObservableProperty]
     private string _remoteScanRoot = string.Empty;
 
+    [ObservableProperty]
+    private string _newSubdirName = string.Empty;
+
+    [ObservableProperty]
+    private bool _isCreatingSubdir;
+
     [RelayCommand]
     private async Task ScanRemoteSubdirsAsync()
     {
@@ -313,7 +319,48 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    partial void OnSelectedRemoteSubdirChanged(string? value)
+    [RelayCommand]
+    private async Task CreateRemoteSubdirAsync()
+    {
+        if (SelectedWorkspace is not { } ws || IsCreatingSubdir)
+        {
+            return;
+        }
+
+        var name = NewSubdirName?.Trim();
+        if (string.IsNullOrEmpty(name))
+        {
+            StatusMessage = "请输入子目录名";
+            return;
+        }
+
+        IsCreatingSubdir = true;
+        StatusMessage = $"创建远端子目录 {name}…";
+
+        try
+        {
+            await new RemoteDirectoryBrowser()
+                .CreateSubdirAsync(ws, name).ConfigureAwait(true);
+
+            // 创建后立即设到 RemotePath 并刷新列表
+            var fullPath = $"{RemoteScanRoot.TrimEnd('/')}/{name}";
+            ws.RemotePath = fullPath;
+            NewSubdirName = string.Empty;
+            await ScanRemoteSubdirsAsync().ConfigureAwait(true);
+            SelectedRemoteSubdir = name;
+            StatusMessage = $"已创建 {fullPath}（已设为 RemotePath）";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"创建失败：{ex.Message}";
+        }
+        finally
+        {
+            IsCreatingSubdir = false;
+        }
+    }
+
+        partial void OnSelectedRemoteSubdirChanged(string? value)
     {
         // 对齐原版 selectSyncTarget：remotePath = 根 + "/" + 选中名。
         // 不自动保存 —— 由保存设置按钮持久化，避免扫描浏览误改配置。

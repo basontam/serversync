@@ -159,15 +159,21 @@ public sealed class WorkspaceRepository(ConfigStore store)
 
     /// <summary>
     /// 从 ~/.ssh/config 的主机别名生成工作区草稿。
-    /// 已存在同名工作区的主机跳过。本地路径按 host 名建子目录，远端按同一名字拼接。
+    /// 已存在同名工作区的主机跳过。
+    /// 远端路径 = {remoteRoot}/{<paramref name="claudeWorkingDir"/>}（默认 "claude"），
+    /// 即默认 RemotePath = "/srv/example/claude" —— workspace 与 claude 工具目录合一，
+    /// 不再用 host 名作为子目录（host 名仅用于 RemoteSessionId）。
+    /// 已存在工作区的同名 RemotePath 跳过。
     /// </summary>
     public List<Workspace> BuildDraftsFromSshConfig(
         IReadOnlyList<string> hosts,
         string localRoot,
-        string remoteRoot)
+        string remoteRoot,
+        string claudeWorkingDir = "claude")
     {
         var existing = Workspaces.Select(w => w.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var drafts = new List<Workspace>();
+        var subdir = string.IsNullOrWhiteSpace(claudeWorkingDir) ? "claude" : claudeWorkingDir.Trim('/');
 
         foreach (var host in hosts)
         {
@@ -183,8 +189,12 @@ public sealed class WorkspaceRepository(ConfigStore store)
                 Name = host,
                 SshHost = host,
                 LocalPath = Path.Combine(localRoot, folder),
-                RemotePath = $"{remoteRoot.TrimEnd('/')}/{folder}",
+                // RemotePath = remoteRoot + "/" + subdir（默认 "claude"）
+                // 例：remoteRoot="/srv/example" + subdir="claude" → /srv/example/claude
+                RemotePath = $"{remoteRoot.TrimEnd('/')}/{subdir}",
                 RemoteSessionId = $"crw-{folder}",
+                // Workspace 自身的 ClaudeWorkingDir 留空——RemotePath 已包含它，避免二次拼接
+                ClaudeWorkingDir = string.Empty,
             });
         }
 
