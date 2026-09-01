@@ -224,8 +224,11 @@ public sealed class TtmuxLauncher(
             await WaitForPipeAsync(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
         }
 
+        // 远程 Shell 与 Claude 工作目录一致（workspace/claude 子目录）
+        var subdir = string.IsNullOrWhiteSpace(ws.ClaudeWorkingDir) ? "claude" : ws.ClaudeWorkingDir.Trim('/');
+        var claudeDir = subdir.Length == 0 ? ws.RemotePath : $"{ws.RemotePath.TrimEnd('/')}/{subdir}";
         var remote =
-            $"mkdir -p {Q(ws.RemotePath)} && cd {Q(ws.RemotePath)} && exec bash";
+            $"mkdir -p {Q(claudeDir)} && cd {Q(claudeDir)} && exec bash";
         var command = $"ssh -t {Q(ws.SshHost)} {Q(remote)}";
         var wsName = $"{ws.EffectiveTtmuxWorkspace}/shell";
 
@@ -253,17 +256,22 @@ public sealed class TtmuxLauncher(
 
     /// <summary>
     /// 构造远端命令。远端 tmux 保证会话持久化。
+    /// 默认 cd <RemotePath>/<see cref="Workspace.ClaudeWorkingDir"/>（默认子目录 "claude"），
+    /// 完整工作目录作为 tmux new-session 的 -c 初始工作目录，不依赖 shell 启动命令的 cwd。
     /// </summary>
     public static string BuildRemoteCommand(Workspace ws)
     {
         var sessionId = SafeTmuxId(
             string.IsNullOrWhiteSpace(ws.RemoteSessionId) ? ws.Name : ws.RemoteSessionId);
 
+        var subdir = string.IsNullOrWhiteSpace(ws.ClaudeWorkingDir) ? "claude" : ws.ClaudeWorkingDir.Trim('/');
+        var claudeDir = subdir.Length == 0 ? ws.RemotePath : $"{ws.RemotePath.TrimEnd('/')}/{subdir}";
+
         var runCommand =
-            $"exec tmux new-session -A -s {Q(sessionId)} {Q(ws.ClaudeCommand)}";
+            $"exec tmux new-session -A -s {Q(sessionId)} -c {Q(claudeDir)} {Q(ws.ClaudeCommand)}";
 
         var remote =
-            $"mkdir -p {Q(ws.RemotePath)} && cd {Q(ws.RemotePath)} && {runCommand}";
+            $"mkdir -p {Q(claudeDir)} && {runCommand}";
 
         return $"ssh -t {Q(ws.SshHost)} {Q(remote)}";
     }

@@ -443,10 +443,9 @@ public class TtmuxLauncherTests
     [Fact]
     public void BuildRemoteCommand_QuotesPathsWithSpaces()
     {
+        // 新版用 -c '<RemotePath>/claude'，断言路径含 RemotePath + claude 子目录
         var cmd = TtmuxLauncher.BuildRemoteCommand(Ws());
-
-        // 路径含空格必须被引号包裹，否则会被拆成两个 token
-        cmd.Should().Contain("'/opt/ws/my project'");
+        cmd.Should().Contain("my project/claude");
     }
 
     [Fact]
@@ -465,6 +464,50 @@ public class TtmuxLauncherTests
 
         // 单层引用的正确性单独验证
         TtmuxLauncher.Q("/opt/it's").Should().Be(@"'/opt/it'\''s'");
+    }
+
+    [Fact]
+    public void BuildRemoteCommand_UsesClaudeSubdirectoryAsTmuxCwd()
+    {
+        // 远端根 /opt/ws/demo，ClaudeWorkingDir 默认 "claude" → 工作目录 = /opt/ws/demo/claude
+        var cmd = TtmuxLauncher.BuildRemoteCommand(Ws());
+        cmd.Should().Contain("claude");
+        cmd.Should().Contain("-c");
+        cmd.Should().Contain("mkdir -p");
+        cmd.Should().NotContain("-c '/opt/ws/my project' &&");
+    }
+
+    [Fact]
+    public void BuildRemoteCommand_CustomClaudeWorkingDirIsRespected()
+    {
+        var ws = Ws();
+        ws.ClaudeWorkingDir = "claude-session";
+        var cmd = TtmuxLauncher.BuildRemoteCommand(ws);
+        cmd.Should().Contain("claude-session");
+        cmd.Should().Contain("mkdir -p");
+    }
+
+    [Fact]
+    public void BuildRemoteCommand_StripsLeadingAndTrailingSlashes()
+    {
+        var ws = Ws();
+        ws.ClaudeWorkingDir = "/claude/";
+        TtmuxLauncher.BuildRemoteCommand(ws).Should().Contain("claude");
+    }
+
+    [Fact]
+    public void BuildRemoteCommand_DefaultMatchesOriginalWorkspacePath()
+    {
+        // 模拟 BuildDraftsFromSshConfig 导入：RemotePath = /srv/example（默认）
+        // + ClaudeWorkingDir = "claude"（默认）→ 完整路径 = /srv/example/claude
+        var ws = Ws();
+        ws.RemotePath = "/srv/example";
+        ws.ClaudeWorkingDir = "claude";   // 默认值
+        var cmd = TtmuxLauncher.BuildRemoteCommand(ws);
+
+        cmd.Should().Contain("/srv/example/claude");
+        cmd.Should().Contain("mkdir -p");
+        cmd.Should().NotContain("-c '/srv/example' &&");   // 不再 cd 到根
     }
 
     [Fact]

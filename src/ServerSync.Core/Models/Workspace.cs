@@ -68,6 +68,13 @@ public sealed class Workspace
 
     public string ClaudeCommand { get; set; } = "claude";
 
+    /// <summary>
+    /// Claude 工作的子目录名（相对 <see cref="RemotePath"/>）。默认 "claude"，
+    /// 完整工作目录 = <c>{RemotePath}/{ClaudeWorkingDir}</c>。原版默认 cd <RemotePath>，
+    /// 这版默认 cd <RemotePath>/claude 作为项目级工作区（tmux new-session -A 用 -c 设初始工作目录）。
+    /// </summary>
+    public string ClaudeWorkingDir { get; set; } = "claude";
+
     /// <summary>远端 tmux 会话名，用于断线重连接回 Claude 会话。</summary>
     public string RemoteSessionId { get; set; } = string.Empty;
 
