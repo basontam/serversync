@@ -225,8 +225,15 @@ public sealed class TtmuxLauncher(
 
         if (!await _client.PingAsync(ct).ConfigureAwait(false))
         {
-            TryStartTtmux();
-            await WaitForPipeAsync(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+            if (!TryStartTtmux())
+            {
+                return LaunchResult.Fail("ttmux 启动失败");
+            }
+
+            if (!await WaitForPipeAsync(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false))
+            {
+                return LaunchResult.Fail("ttmux 已启动但管道未就绪（15s 超时）");
+            }
         }
 
         // 远端 Shell 与 Claude 使用同一个实际工作目录。
@@ -537,7 +544,10 @@ public sealed class TtmuxLauncher(
 
         while (DateTimeOffset.UtcNow < deadline)
         {
-            if (await _client.PingAsync(ct).ConfigureAwait(false))
+            // ttmux 刚启动时 ping 可能已经返回 pong，但工作区服务仍在初始化；
+            // 这时直接调用 run_workspace 会一直等不到响应。用同一条工作区查询
+            // 验证后端已就绪，再交给上层发送恢复命令。
+            if (await IsTtmuxReadyAsync(ct).ConfigureAwait(false))
             {
                 return true;
             }
@@ -553,6 +563,39 @@ public sealed class TtmuxLauncher(
         }
 
         return false;
+    }
+
+    private async Task<bool> IsTtmuxReadyAsync(CancellationToken ct)
+    {
+        if (!await _client.PingAsync(ct).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        try
+        {
+            await _client.CallAsync(
+                "list_workspaces", null, TimeSpan.FromSeconds(2), ct)
+                .ConfigureAwait(false);
+            return true;
+        }
+        catch (TtmuxException ex) when (IsMethodMissing(ex))
+        {
+            // 旧版 ttmux 没有 list_workspaces，但 ping 已成功，仍允许走降级路径。
+            return true;
+        }
+        catch (TtmuxException)
+        {
+            return false;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     /// <summary>打开本地目录（资源管理器）。</summary>
