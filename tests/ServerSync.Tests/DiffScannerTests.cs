@@ -206,6 +206,19 @@ public class DiffScannerTests
     }
 
     [Fact]
+    public void Merge_SameContentWithOnlyOneEndpointMtimeChangedIsSkipped()
+    {
+        var baseline = F("a.txt", 100, T0);
+        var local = F("a.txt", 100, T0) with { Hash = [1, 2, 3] };
+        var remote = F("a.txt", 100, T0 + 60_000) with { Hash = [1, 2, 3] };
+
+        var plan = Scanner.PlanMerge(Map(baseline), Map(local), Map(remote));
+
+        plan.Changes.Should().BeEmpty();
+        plan.Conflicts.Should().BeEmpty();
+    }
+
+    [Fact]
     public void Merge_BothModifiedDifferently_IsConflict()
     {
         var baseline = Map(F("a.txt", 100));

@@ -130,6 +130,7 @@ public sealed class HistoryRowViewModel(HistoryEntry entry, string workspaceName
             ["Manual"] = "手动同步",
             ["Mirror"] = "镜像同步",
             ["Bootstrap"] = "首包下载",
+            ["BootstrapUpload"] = "首包上传",
             ["OpenClaude"] = "启动 Claude",
             ["SaveSettings"] = "保存设置",
             ["SafetyHalt"] = "安全暂停",
@@ -189,6 +190,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private CancellationTokenSource? _remoteRootProbeCts;
     private bool _isRefreshingWorkspaceItem;
     private bool _isRefreshingRemoteSubdirs;
+    private ulong _engineExcludedConflictCount;
 
     public MainViewModel()
     {
@@ -1205,6 +1207,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     public bool CanOperate => IsEngineReady && SelectedWorkspace is not null && !IsBusy;
 
+    /// <summary>首包方向由用户明确选择，不要求 Mutagen 已安装或已启动。</summary>
+    public bool CanBootstrap => SelectedWorkspace is not null && !IsBusy;
+
     // ---------- 忙碌状态 ----------
 
     [ObservableProperty]
@@ -1213,6 +1218,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     partial void OnIsBusyChanged(bool value)
     {
         OnPropertyChanged(nameof(CanOperate));
+        OnPropertyChanged(nameof(CanBootstrap));
         OnPropertyChanged(nameof(CanCheckConnection));
         OnPropertyChanged(nameof(CanCreateRemoteDirectory));
         OnPropertyChanged(nameof(CanRefreshClaudeSessions));
@@ -1276,6 +1282,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public bool CanExecutePlan =>
         CurrentPlan is not null
         && !IsBusy
+        && _engineExcludedConflictCount == 0
         && Conflicts.All(c => ConflictResolutionPlanner.IsExecutable(c.Resolution))
         && (!NeedsDeleteConfirmation ||
             string.Equals(TypedConfirmation, DeleteConfirmationToken, StringComparison.Ordinal));
@@ -1460,7 +1467,48 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                     baseline, localResult.Entries, remoteResult.Entries,
                     ws.Name, ws.LocalPath, ws.RemotePath);
 
+            string? engineConflictWarning = null;
+            _engineExcludedConflictCount = 0;
+            if (_bridge is not null)
+            {
+                try
+                {
+                    // 读取的是本机 Mutagen 守护进程状态，不会再次扫描远端文件。
+                    var sessions = await _bridge
+                        .ListAsync(ws.Id, operationCts.Token)
+                        .ConfigureAwait(true);
+                    _engineExcludedConflictCount = sessions
+                        .Aggregate(0UL, (total, session) =>
+                            total + session.ExcludedConflicts);
+                    plan = MutagenConflictProjector.MergeIntoPlan(
+                        plan,
+                        sessions.SelectMany(session => session.Conflicts ?? []),
+                        localResult.Entries,
+                        remoteResult.Entries);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // 独立清单仍可用于诊断；但不能假装已经读取到引擎冲突状态。
+                    engineConflictWarning = $"无法读取同步引擎冲突状态：{ex.Message}";
+                }
+            }
+
             ApplyPlan(plan, ws, remoteResult.FileCount, localResult, baselineInfo is null);
+            if (_engineExcludedConflictCount > 0)
+            {
+                StatusMessage +=
+                    $"；同步引擎还有 {_engineExcludedConflictCount} 个未展开冲突，暂不能执行";
+            }
+
+            if (engineConflictWarning is not null)
+            {
+                StatusMessage += $"；{engineConflictWarning}";
+            }
+
             if (hashFailures > 0)
             {
                 StatusMessage += $"；{hashFailures} 个文件未能完成内容校验，已按保守方式保留在差异中";
@@ -1612,7 +1660,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         StatusMessage = notes.Count > 0
             ? string.Join("；", notes)
-            : $"扫描完成，共 {plan.Changes.Count} 项变更";
+            : $"扫描完成，共 {plan.Changes.Count + plan.Conflicts.Count} 项变更";
 
         OnPropertyChanged(nameof(HasPlan));
         RefreshConflictCount();
@@ -1719,6 +1767,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                         $"首次同步失败：{firstFlush.Combined}", firstFlush);
                 }
 
+                await VerifySyncSessionAsync(ws, createdSession).ConfigureAwait(true);
+
                 StatusMessage = "会话已创建，首次同步完成";
             }
             else
@@ -1728,6 +1778,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 {
                     throw new ProcessException($"同步失败：{result.Combined}", result);
                 }
+
+                await VerifySyncSessionAsync(ws, sessionName).ConfigureAwait(true);
 
                 StatusMessage = "同步完成";
             }
@@ -1786,6 +1838,75 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             IsBusy = false;
             IsProgressIndeterminate = false;
         }
+    }
+
+    /// <summary>
+    /// flush 成功只代表命令本身成功，不能代表会话已经没有冲突或问题。
+    /// 在写共同基线前重新读取会话状态，给实时会话一个短暂的收敛窗口。
+    /// </summary>
+    private async Task VerifySyncSessionAsync(Workspace ws, string sessionName)
+    {
+        const int attempts = 20;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        string lastIssue = "同步会话状态尚未收敛";
+
+        try
+        {
+            for (var attempt = 0; attempt < attempts; attempt++)
+            {
+                var sessions = await _bridge!
+                    .ListAsync(ws.Id, timeout.Token)
+                    .ConfigureAwait(true);
+                var session = sessions.FirstOrDefault(item =>
+                    string.Equals(item.Name, sessionName, StringComparison.Ordinal));
+
+                if (session is null)
+                {
+                    lastIssue = "同步会话不存在，未写入共同基线";
+                }
+                else
+                {
+                    var issues = new List<string>();
+                    if (session.Paused)
+                    {
+                        issues.Add("会话仍处于暂停状态");
+                    }
+
+                    if (session.HasConflicts)
+                    {
+                        issues.Add($"仍有 {session.ConflictCount} 项冲突");
+                    }
+
+                    if (session.IsHalted)
+                    {
+                        issues.Add($"会话已暂停：{session.LastError}");
+                    }
+
+                    if (session.Alpha.HasProblems || session.Beta.HasProblems)
+                    {
+                        issues.Add("端点仍有扫描或传输问题");
+                    }
+
+                    if (issues.Count == 0)
+                    {
+                        return;
+                    }
+
+                    lastIssue = string.Join("；", issues);
+                }
+
+                if (attempt + 1 < attempts)
+                {
+                    await Task.Delay(500, timeout.Token).ConfigureAwait(true);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            throw new InvalidOperationException("同步状态校验超时，未写入共同基线");
+        }
+
+        throw new InvalidOperationException($"同步未完成：{lastIssue}");
     }
 
     /// <summary>
@@ -1870,7 +1991,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _state.PruneSnapshots(ws.Id);
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanBootstrap))]
     private async Task BootstrapAsync()
     {
         if (SelectedWorkspace is not { } ws || IsBusy)
@@ -2067,6 +2188,82 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// 以本地同步目录初始化远端目录，供 Claude 在远端继续工作。
+    /// 这是显式全量上传，不会自动由实时同步触发。
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanBootstrap))]
+    private async Task BootstrapUploadAsync()
+    {
+        if (SelectedWorkspace is not { } ws || IsBusy)
+        {
+            return;
+        }
+
+        var confirmation = MessageBox.Show(
+            $"将把本地同步目录的全部内容上传到远端，并覆盖远端同路径文件。\n\n" +
+            $"本地：{ws.LocalPath}\n" +
+            $"远端：{ws.SshHost}:{ws.RemotePath}\n\n" +
+            "远端独有文件不会被删除。是否继续？",
+            "确认首包上传",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+
+        if (confirmation != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        IsProgressIndeterminate = true;
+        StatusMessage = "首包上传…";
+
+        var progress = new Progress<BootstrapProgress>(p =>
+        {
+            IsProgressIndeterminate = false;
+            ProgressValue = p.OverallFraction * 100;
+            StatusMessage = $"{p.Phase}：{p.Message}";
+        });
+
+        try
+        {
+            var result = await new BootstrapService()
+                .PushAsync(ws, progress).ConfigureAwait(true);
+
+            if (result.Success)
+            {
+                StatusMessage =
+                    $"首包上传完成：{result.FileCount} 文件 / " +
+                    $"{ChangeRowViewModel.FormatBytes(result.TotalBytes)} / " +
+                    $"{result.Elapsed.TotalSeconds:N1}s";
+                _state.AppendHistory(ws.Id, "BootstrapUpload", "OK", StatusMessage);
+            }
+            else
+            {
+                StatusMessage = $"首包上传失败：{result.Error}";
+                _state.AppendHistory(ws.Id, "BootstrapUpload", "Failed", result.Error);
+            }
+        }
+        catch (BootstrapException ex)
+        {
+            StatusMessage = $"[{ex.Code}] {ex.Message}";
+            _state.AppendHistory(ws.Id, "BootstrapUpload", "Failed", ex.Message);
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"首包上传失败：{ex.Message}";
+            _state.AppendHistory(ws.Id, "BootstrapUpload", "Failed", ex.Message);
+        }
+        finally
+        {
+            LoadHistoryRows();
+            IsBusy = false;
+            IsProgressIndeterminate = false;
+            ProgressValue = 0;
+        }
+    }
+
     private void RefreshConflictCount() =>
         OnPropertyChanged(nameof(UnresolvedConflictCount));
 
@@ -2251,6 +2448,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private void ClearPlan()
     {
         CurrentPlan = null;
+        _engineExcludedConflictCount = 0;
         Changes.Clear();
         Conflicts.Clear();
         PlanSummary = string.Empty;
@@ -2267,6 +2465,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         ScanCommand.NotifyCanExecuteChanged();
         ExecuteCommand.NotifyCanExecuteChanged();
         BootstrapCommand.NotifyCanExecuteChanged();
+        BootstrapUploadCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(CanExecutePlan));
     }
 

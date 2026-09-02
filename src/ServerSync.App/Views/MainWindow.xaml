@@ -327,6 +327,9 @@
           <StackPanel Grid.Column="1" Orientation="Horizontal">
             <Button Content="首包下载" Margin="0,0,6,0"
                     Command="{Binding BootstrapCommand}" />
+            <Button Content="首包上传" Margin="0,0,6,0"
+                    Command="{Binding BootstrapUploadCommand}"
+                    ToolTip="以本地同步目录初始化远端目录；覆盖远端同路径文件，不删除远端独有文件" />
             <Button Content="扫描差异" Margin="0,0,6,0"
                     Command="{Binding ScanCommand}"
                     IsEnabled="{Binding CanScan}" />

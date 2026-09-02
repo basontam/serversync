@@ -194,6 +194,13 @@ public sealed class DiffScanner(SyncOptions? options = null)
         List<FileChange> changes,
         List<ConflictItem> conflicts)
     {
+        // 先比较两端内容。同步/解压/跨文件系统传输可能只改变 mtime，
+        // 不能因为其中一端看起来相对基线更新，就把相同内容再次列为差异。
+        if (EqualAcrossEnds(l, r))
+        {
+            return;
+        }
+
         var localChanged = !EqualToBaseline(l, b);
         var remoteChanged = !EqualToBaseline(r, b);
 
@@ -211,11 +218,6 @@ public sealed class DiffScanner(SyncOptions? options = null)
                 return;
 
             case (true, true):
-                if (EqualAcrossEnds(l, r))
-                {
-                    return;   // 两端改成了一样
-                }
-
                 // 两端都相对共同基线发生变化时，最后修改时间较新的一端胜出。
                 // Entry.MtimeMs 是文件系统的最后修改时间，不是创建时间；
                 // 跨端无法稳定取得创建时间，因此不能把创建时间作为一致性依据。

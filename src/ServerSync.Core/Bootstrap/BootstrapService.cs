@@ -478,7 +478,9 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
         try
         {
             Report(progress, BootstrapPhase.Packing, "扫描本地…");
-            var local = new LocalScanner().Scan(ws.LocalPath, ws.ExcludeRules, ct: ct);
+            var local = await Task.Run(
+                () => new LocalScanner().Scan(ws.LocalPath, ws.ExcludeRules, ct: ct),
+                ct).ConfigureAwait(false);
 
             if (local.IsEmpty)
             {
@@ -524,17 +526,31 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
 
             var pump = tarProc.StandardOutput.BaseStream.CopyToAsync(
                 sshProc.StandardInput.BaseStream, 81920, ct);
-            var stderr = sshProc.StandardError.ReadToEndAsync(ct);
+            var tarError = tarProc.StandardError.ReadToEndAsync(ct);
+            var sshOutput = sshProc.StandardOutput.ReadToEndAsync(ct);
+            var sshError = sshProc.StandardError.ReadToEndAsync(ct);
 
             await pump.ConfigureAwait(false);
             sshProc.StandardInput.Close();
             await sshProc.WaitForExitAsync(ct).ConfigureAwait(false);
             await tarProc.WaitForExitAsync(ct).ConfigureAwait(false);
 
+            var tarErrorText = (await tarError.ConfigureAwait(false)).Trim();
+            var sshErrorText = (await sshError.ConfigureAwait(false)).Trim();
+            await sshOutput.ConfigureAwait(false);
+
+            if (tarProc.ExitCode != 0)
+            {
+                var detail = string.IsNullOrWhiteSpace(tarErrorText)
+                    ? $"本地打包失败（exit={tarProc.ExitCode}）"
+                    : $"本地打包失败（exit={tarProc.ExitCode}）：{tarErrorText}";
+                throw new BootstrapException("LOCAL_TAR", detail);
+            }
+
             if (sshProc.ExitCode != 0)
             {
                 throw new BootstrapException("REMOTE_EXTRACT",
-                    $"远端解压失败：{(await stderr.ConfigureAwait(false)).Trim()}");
+                    $"远端解压失败：{sshErrorText}");
             }
 
             Report(progress, BootstrapPhase.Committing, "写基线快照…");
