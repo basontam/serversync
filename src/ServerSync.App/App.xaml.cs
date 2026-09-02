@@ -71,7 +71,7 @@ public partial class App : Application
         _startupCompleted = true;
     }
 
-    private void OnOpenMainWindow(object sender, RoutedEventArgs e) => ShowMainWindow();
+    private void OnTrayLeftMouseDown(object sender, RoutedEventArgs e) => ShowMainWindow();
 
     private void ShowMainWindow()
     {

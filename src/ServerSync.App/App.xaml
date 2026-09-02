@@ -523,21 +523,12 @@
                     ToolTipText="ServerSync"
                     IconSource="/Resources/app.ico"
                     DataContext="{StaticResource TrayVm}"
-                    MenuActivation="RightClick"
-                    PopupActivation="LeftClick">
+                    MenuActivation="None"
+                    PopupActivation="RightClick"
+                    TrayLeftMouseDown="OnTrayLeftMouseDown">
       <tb:TaskbarIcon.TrayPopup>
         <v:TrayFlyout />
       </tb:TaskbarIcon.TrayPopup>
-
-      <tb:TaskbarIcon.ContextMenu>
-        <ContextMenu>
-          <MenuItem Header="打开主窗口" Click="OnOpenMainWindow" />
-          <Separator />
-          <MenuItem Header="刷新状态" Command="{Binding RefreshCommand}" />
-          <Separator />
-          <MenuItem Header="退出 ServerSync" Command="{Binding ExitCommand}" />
-        </ContextMenu>
-      </tb:TaskbarIcon.ContextMenu>
     </tb:TaskbarIcon>
 
   </Application.Resources>
