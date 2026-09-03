@@ -26,12 +26,13 @@ public sealed class RemoteScanner(ProcessRunner? runner = null)
         IReadOnlyList<string>? excludeRules = null,
         string? sshPath = null,
         CancellationToken ct = default,
-        Action<ScanProgress>? progress = null)
+        Action<ScanProgress>? progress = null,
+        bool includeGitMetadata = true)
     {
         var ssh = sshPath ?? ToolLocator.FindSsh()
             ?? throw new InvalidOperationException("未找到 ssh.exe");
 
-        var findCmd = BuildFindCommand(remoteRoot, excludeRules);
+        var findCmd = BuildFindCommand(remoteRoot, excludeRules, includeGitMetadata);
 
         var args = new List<string>
         {
@@ -189,15 +190,52 @@ public sealed class RemoteScanner(ProcessRunner? runner = null)
             throw new ArgumentException("内容校验路径不能为空", nameof(relativePaths));
         }
 
-        var quotedPaths = string.Join(
-            ' ',
-            paths.Select(path => ShellQuote(path)));
+        var rawPaths = paths
+            .Where(path => !ContentHasher.ShouldNormalizeLineEndings(path))
+            .ToList();
+        var textPaths = paths
+            .Where(ContentHasher.ShouldNormalizeLineEndings)
+            .ToList();
         var root = ShellQuote(remoteRoot);
+        var command = new System.Text.StringBuilder($"cd {root} && ");
 
-        return $"cd {root} && " +
-               $"if command -v sha256sum >/dev/null 2>&1; then sha256sum -b -- {quotedPaths}; " +
-               $"elif command -v shasum >/dev/null 2>&1; then shasum -a 256 -- {quotedPaths}; " +
-               "else echo 'ServerSync: no SHA-256 utility found' >&2; exit 127; fi";
+        // 文件哈希直接走 sha256sum/shasum；文本哈希先移除每行末尾的 CR。
+        // 两种路径共用同一次 SSH 连接，避免为行尾兼容增加往返次数。
+        command.Append("if command -v sha256sum >/dev/null 2>&1; then ");
+        command.Append("hash_files() { sha256sum -b -- \"$@\"; }; ");
+        command.Append("hash_stdin() { sha256sum -b; }; ");
+        command.Append("elif command -v shasum >/dev/null 2>&1; then ");
+        command.Append("hash_files() { shasum -a 256 -- \"$@\"; }; ");
+        command.Append("hash_stdin() { shasum -a 256; }; ");
+        command.Append("else echo 'ServerSync: no SHA-256 utility found' >&2; exit 127; fi; ");
+        command.Append("status=0; ");
+
+        if (rawPaths.Count > 0)
+        {
+            command.Append("if ! hash_files ")
+                .Append(string.Join(' ', rawPaths.Select(ShellQuote)))
+                .Append("; then status=1; fi; ");
+        }
+
+        if (textPaths.Count > 0)
+        {
+            command.Append("for p in ")
+                .Append(string.Join(' ', textPaths.Select(ShellQuote)))
+                .Append("; do ")
+                .Append("if [ ! -r \"./$p\" ]; then ")
+                .Append("printf 'ServerSync: No such file: %s\\n' \"$p\" >&2; ")
+                .Append("status=1; continue; fi; ")
+                .Append("digest=$(sed -e 's/\\r$//' \"./$p\" | hash_stdin); ")
+                .Append("digest=${digest%% *}; ")
+                .Append("if [ -z \"$digest\" ]; then ")
+                .Append("printf 'ServerSync: failed to open: %s\\n' \"$p\" >&2; ")
+                .Append("status=1; continue; fi; ")
+                .Append("printf '%s  %s\\n' \"$digest\" \"$p\"; ")
+                .Append("done;");
+        }
+
+        command.Append("exit \"$status\";");
+        return command.ToString();
     }
 
     /// <summary>解析 sha256sum/shasum 的“哈希 + 路径”输出。</summary>
@@ -321,7 +359,8 @@ public sealed class RemoteScanner(ProcessRunner? runner = null)
     /// </summary>
     public static string BuildFindCommand(
         string remoteRoot,
-        IReadOnlyList<string>? excludeRules)
+        IReadOnlyList<string>? excludeRules,
+        bool includeGitMetadata = true)
     {
         var quotedRoot = ShellQuote(remoteRoot);
         var sb = new System.Text.StringBuilder();
@@ -330,11 +369,11 @@ public sealed class RemoteScanner(ProcessRunner? runner = null)
         sb.Append("cd ").Append(quotedRoot).Append(" && find . -xdev -mindepth 1");
 
         // 内置排除必须始终生效
-        var rules = (excludeRules ?? [])
-            .Concat(Workspace.BuiltInExcludes)
-            .Where(x => !string.IsNullOrWhiteSpace(x))
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+        // 首包清单需要包含完整 .git；普通差异清单将 Git 交给
+        // GitHistoryBridge，避免扫描 .git 内的大量易变元数据。
+        var rules = includeGitMetadata
+            ? Workspace.BuildEffectiveExcludeRules(excludeRules)
+            : Workspace.BuildWorktreeExcludeRules(excludeRules);
 
         if (rules.Count > 0)
         {

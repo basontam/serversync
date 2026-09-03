@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace ServerSync.Core.Models;
 
 /// <summary>兼容早期配置格式的远端工作区路径迁移。</summary>
@@ -55,6 +58,48 @@ public static class WorkspacePathMigration
         IsManagedHost(sshHost) ? ManagedClaudeCommand : "claude";
 
     /// <summary>
+    /// 生成未显式指定远端 tmux 会话名时使用的稳定名称。
+    /// 同一台主机上的不同同步目录必须隔离，否则会把一个项目的 Claude 会话串到另一个项目。
+    /// </summary>
+    internal static string DefaultRemoteSessionId(string sshHost, string remotePath)
+    {
+        var normalizedPath = remotePath.Trim().Replace('\\', '/');
+        while (normalizedPath.Length > 1 && normalizedPath.EndsWith('/'))
+        {
+            normalizedPath = normalizedPath[..^1];
+        }
+
+        if (normalizedPath.Length == 0)
+        {
+            normalizedPath = "/";
+        }
+
+        var leaf = normalizedPath
+            .Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .LastOrDefault() ?? "root";
+        var hostPart = SafeHostFolder(sshHost);
+        var pathPart = SafeHostFolder(leaf);
+        var identity = Encoding.UTF8.GetBytes($"{sshHost.Trim()}\n{normalizedPath}");
+        var suffix = Convert.ToHexString(SHA256.HashData(identity))[..10].ToLowerInvariant();
+
+        return $"serversync-{hostPart}-{pathPart}-{suffix}";
+    }
+
+    /// <summary>判断是否是旧版本按主机生成的远端 tmux 会话名，而非用户自定义名称。</summary>
+    public static bool IsLegacyRemoteSessionId(string? value, string sshHost)
+    {
+        var configured = value?.Trim();
+        if (string.IsNullOrWhiteSpace(configured))
+        {
+            return false;
+        }
+
+        var hostPart = SafeHostFolder(sshHost);
+        return string.Equals(configured, hostPart, StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(configured, $"crw-{hostPart}", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// 生成 SSH 主机导入时的默认远端路径。
     /// managed-example 使用已有的 Claude 根目录；其它主机只落到 workspace 根目录，
     /// 由用户通过远端目录选择功能决定具体项目目录。
@@ -81,6 +126,12 @@ public static class WorkspacePathMigration
 
         foreach (var ws in config.Workspaces)
         {
+            // 旧版本把 .git 作为默认排除项；现在 Git 历史和分支也必须双端可见。
+            if (ws.ExcludeRules.RemoveAll(Workspace.IsGitMetadataRule) > 0)
+            {
+                changed = true;
+            }
+
             var remote = ws.RemotePath.TrimEnd('/');
             var hostFolder = SafeHostFolder(ws.SshHost);
             var isManaged = IsManagedHost(ws.SshHost);
@@ -101,6 +152,13 @@ public static class WorkspacePathMigration
                  string.Equals(ws.ClaudeCommand.Trim(), "claude", StringComparison.OrdinalIgnoreCase)))
             {
                 ws.ClaudeCommand = ManagedClaudeCommand;
+                changed = true;
+            }
+
+            // 旧版本按 SSH 主机生成远端 tmux 会话名；同一主机切换项目时会串到旧项目。
+            if (IsLegacyRemoteSessionId(ws.RemoteSessionId, ws.SshHost))
+            {
+                ws.RemoteSessionId = string.Empty;
                 changed = true;
             }
 

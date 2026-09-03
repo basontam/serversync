@@ -272,16 +272,17 @@ public sealed class DiffScanner(SyncOptions? options = null)
             return true;
         }
 
-        if (current.Size != baseline.Size)
-        {
-            return false;
-        }
-
         // 有双方哈希时，内容身份优先于文件系统时间。远端传输、解压或
-        // 不同文件系统精度都可能改写 mtime，但不会改变内容哈希。
+        // 不同文件系统精度都可能改写 mtime；文本行尾转换也可能改变 Size，
+        // 但不会改变规范化后的内容哈希。
         if (current.Hash is not null && baseline.Hash is not null)
         {
             return HashEqual(current.Hash, baseline.Hash);
+        }
+
+        if (current.Size != baseline.Size)
+        {
+            return false;
         }
 
         if (current.MtimeMs != baseline.MtimeMs)
@@ -314,11 +315,6 @@ public sealed class DiffScanner(SyncOptions? options = null)
             return true;
         }
 
-        if (a.Size != b.Size)
-        {
-            return false;
-        }
-
         // 只要一端已经提供哈希，就必须要求另一端也提供并比较；
         // 不能用“缺少哈希时直接当作相等”掩盖校验失败。
         if (a.Hash is not null || b.Hash is not null)
@@ -326,6 +322,11 @@ public sealed class DiffScanner(SyncOptions? options = null)
             return a.Hash is not null &&
                    b.Hash is not null &&
                    HashEqual(a.Hash, b.Hash);
+        }
+
+        if (a.Size != b.Size)
+        {
+            return false;
         }
 
         if (Math.Abs(a.MtimeMs - b.MtimeMs) > ModifyWindowMs)

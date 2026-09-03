@@ -211,7 +211,8 @@ public sealed class WorkspaceRepository(ConfigStore store)
                 RemoteRootPath = browseRoot,
                 // managed-example 预置已有 Claude 根目录，其它主机从 SSH 探测的根目录开始选择。
                 RemotePath = remotePath,
-                RemoteSessionId = $"crw-{folder}",
+                // 留空表示按主机和远端同步目录自动生成，避免同一主机的项目共用会话。
+                RemoteSessionId = string.Empty,
                 ClaudeCommand = WorkspacePathMigration.DefaultClaudeCommand(host),
                 // RemotePath 已经是实际工作目录，避免启动 Claude 时二次拼接。
                 ClaudeWorkingDir = string.Empty,

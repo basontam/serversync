@@ -13,7 +13,7 @@ public class ContentHashCoordinatorTests
         new(path, IsDir: false, Size: size, MtimeMs: mtime);
 
     [Fact]
-    public void SelectPaths_WithoutBaseline_OnlySelectsSameSizedFilesOnBothEnds()
+    public void SelectPaths_WithoutBaseline_SelectsSamePathFilesIncludingSizeDifferences()
     {
         var local = new Dictionary<string, Entry>(StringComparer.Ordinal)
         {
@@ -34,7 +34,7 @@ public class ContentHashCoordinatorTests
             remote,
             new SyncOptions());
 
-        paths.Should().Equal("same.txt");
+        paths.Should().Equal("different-size.txt", "same.txt");
     }
 
     [Fact]
@@ -117,6 +117,26 @@ public class ContentHashCoordinatorTests
                 local,
                 remote,
                 options)
+            .Should().BeEmpty();
+    }
+
+    [Fact]
+    public void SelectPaths_SkipsFilesWithEndpointFingerprintHashes()
+    {
+        var local = new Dictionary<string, Entry>(StringComparer.Ordinal)
+        {
+            ["a.txt"] = F("a.txt", mtime: T0) with { Hash = [1, 2, 3] },
+        };
+        var remote = new Dictionary<string, Entry>(StringComparer.Ordinal)
+        {
+            ["a.txt"] = F("a.txt", mtime: T0 + 60_000) with { Hash = [1, 2, 3] },
+        };
+
+        ContentHashCoordinator.SelectPaths(
+                new Dictionary<string, Entry>(StringComparer.Ordinal),
+                local,
+                remote,
+                new SyncOptions())
             .Should().BeEmpty();
     }
 }

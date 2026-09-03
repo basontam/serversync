@@ -283,6 +283,15 @@ public class DiffScannerTests
     }
 
     [Fact]
+    public void EqualToBaseline_AllowsTextSizeDifferenceWhenCanonicalHashMatches()
+    {
+        var baseline = F("a.txt", 100, T0) with { Hash = [7, 8] };
+        var current = F("a.txt", 101, T0 + 60_000) with { Hash = [7, 8] };
+
+        Scanner.EqualToBaseline(current, baseline).Should().BeTrue();
+    }
+
+    [Fact]
     public void EqualAcrossEnds_AllowsToleranceWithinModifyWindow()
     {
         // 跨端比【允许】容差 —— 不同文件系统精度不同
@@ -305,6 +314,15 @@ public class DiffScannerTests
     public void EqualAcrossEnds_SizeDifferenceAlwaysWins()
     {
         Scanner.EqualAcrossEnds(F("a.txt", 100), F("a.txt", 101)).Should().BeFalse();
+    }
+
+    [Fact]
+    public void EqualAcrossEnds_AllowsCanonicalTextHashAcrossLineEndingSizeDifference()
+    {
+        var local = F("a.txt", 100) with { Hash = [7, 8] };
+        var remote = F("a.txt", 101) with { Hash = [7, 8] };
+
+        Scanner.EqualAcrossEnds(local, remote).Should().BeTrue();
     }
 
     [Fact]

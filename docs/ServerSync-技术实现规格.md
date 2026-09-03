@@ -192,9 +192,12 @@ public sealed class Workspace {
 public static readonly string[] DefaultExcludes = {
     "node_modules", "dist", "build", ".next", ".turbo", ".cache",
     ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache",
-    ".git",                       // 跨平台同步 .git 易损坏索引，用 git 自身 push/pull
     "Thumbs.db", "desktop.ini", ".DS_Store", "*.pyc",
 };
+
+// 首包完整携带 .git；增量不把 .git 当作普通文件逐个覆盖。
+// GitHistoryBridge 通过 bundle 交接提交对象、分支和标签，只允许 fast-forward；
+// 历史分叉或交接时存在未提交改动则停止，避免丢失 commit。
 
 // 与原版 .gitignore 中的敏感规则保持一致
 public static readonly string[] DefaultSensitivePatterns = {
@@ -533,7 +536,7 @@ static string[] BuildCreateArgs(Workspace ws, WorkMode mode)
     // 暖存：保持默认（~/.mutagen），不污染同步目录 —— DiffScanner 干净预览的前提
     // 若为性能改用 internal，必须把暖存目录加入 DiffScanner 排除规则
 
-    foreach (var rule in ws.ExcludeRules.Concat(BuiltInExcludes))
+    foreach (var rule in BuildEffectiveExcludeRules(ws.ExcludeRules))
         args.AddRange(new[]{ "--ignore", rule });
 
     // 端点：alpha=本地，beta=远端（身份固定，与操作角色无关）
@@ -678,6 +681,18 @@ bool SuspiciousDrop(ulong prevFiles, ulong nowFiles, DeleteGuardPolicy p)
 
 > 实时模式：变更立即双向同步，保护依赖定期快照（默认 10 分钟）。
 > 需要逐文件确认时请切换到手动模式。
+
+#### 4.6 显式同步的收口条件
+
+`sync flush` 成功只表示 Mutagen 接受并完成了一个同步周期，不足以作为共同基线的写入条件。
+ServerSync 在 flush 后重新枚举两端普通工作树，并按 `ChecksumPolicy` 校验路径、类型及文件内容；
+启用内容校验时以哈希为准，大小不同的同路径文件也会先计算哈希，未启用内容校验时才直接以大小作为保守条件；
+`.git` 则由 `GitHistoryBridge` 复核两端活动分支与 HEAD。全部通过后才写入 `after-sync/verified` 基线。
+若仍有新增、删除、类型/大小/内容不一致或无法读取哈希的路径，操作记为失败，不覆盖旧基线，
+并保留残留差异供用户继续处理。端点哈希按工作区持久化，路径或大小、mtime 等元数据变化才重新读取。
+内容哈希对已识别的文本文件先将每行末尾的 CRLF 规范化为 LF，因而 Windows 工作区与 Linux
+工作区仅有行尾差异时不会被列为修改；PPTX、图片、压缩包等二进制文件仍按原始字节校验。
+规范化只作用于比较过程，不会改变端点上的实际文件。
 
 ---
 
@@ -1028,6 +1043,23 @@ CREATE TABLE snapshot_entries (
 ) WITHOUT ROWID;
 CREATE INDEX idx_entries_path ON snapshot_entries(path);
 
+-- 两端已读取内容的持久化指纹；元数据变化时必须重新计算
+CREATE TABLE endpoint_fingerprints (
+    workspace_id TEXT    NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    endpoint     TEXT    NOT NULL,       -- local | remote
+    path         TEXT    NOT NULL,
+    is_dir       INTEGER NOT NULL DEFAULT 0,
+    size         INTEGER NOT NULL,
+    mtime_ms     INTEGER NOT NULL,
+    mode         INTEGER,
+    is_symlink   INTEGER NOT NULL DEFAULT 0,
+    link_target  TEXT,
+    hash         BLOB    NOT NULL,
+    verified_at  INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, endpoint, path)
+) WITHOUT ROWID;
+CREATE INDEX idx_fingerprints_ws ON endpoint_fingerprints(workspace_id, endpoint);
+
 -- 回收站
 -- ⚠ P1-3：batch 必须含秒与 syncId 前缀，否则同一分钟内两次同步会写进同一批次目录，同名文件互相覆盖
 CREATE TABLE trash (
@@ -1289,7 +1321,7 @@ done; echo "---"; df -Pk . | awk 'NR==2{print $4}'   # 可用磁盘 KB
 
 ```bash
 # 远端（源端）
-cd '/opt/ws/demo' && tar -czf - --exclude='node_modules' --exclude='.git' .
+cd '/opt/ws/demo' && tar -czf - --exclude='node_modules' .
 ```
 ```csharp
 // 本地：ssh 的 stdout 直接接到 tar 的 stdin
@@ -1353,9 +1385,9 @@ public async Task BootstrapAsync(Workspace ws, CancellationToken ct)
     var target = ws.LocalPath;
     var tmp    = Path.Combine(target, $".serversync-tmp-{Guid.NewGuid():N}");
 
-    if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any())
-        throw new SyncException("NON_EMPTY_TARGET",
-            "目标目录非空，拒绝首包覆盖。请清空目录或改用增量同步。");
+    // 首包前先把源端没有的普通条目移入回收站；.git 不在此处逐文件删除，
+    // 它由 GitHistoryBridge 负责历史交接。
+    await MoveTargetExtrasToTrashAsync(target, sourceEntries, ct);
 
     try
     {
@@ -1366,7 +1398,7 @@ public async Task BootstrapAsync(Workspace ws, CancellationToken ct)
         // 1. 还原 mtime / 权限 / 符号链接（zip 必需；tar.gz 也跑一遍做交叉校验）
         await RestoreAttributesAsync(tmp, manifest, ct);
 
-        // 2. 校验
+        // 2. 校验普通文件路径/类型/大小，并用 Git 命令校验 .git 的 HEAD/分支
         var actual = Directory.EnumerateFiles(tmp, "*", Recurse | IgnoreInaccessible).Count();
         if (actual != manifest.EntryCount)
             throw new SyncException("COUNT_MISMATCH", $"期望 {manifest.EntryCount} 个文件，实际 {actual} 个");
@@ -1378,8 +1410,8 @@ public async Task BootstrapAsync(Workspace ws, CancellationToken ct)
         // 4. 删掉随包带出来的 manifest（不进入用户目录）
         File.Delete(Path.Combine(target, ".serversync-manifest.jsonl"));
 
-        // 5. 写基线快照
-        await snapshots.WriteAsync(ws.Id, Scan(target), SnapshotStatus.Success, ct);
+        // 5. 落位并复核成功后，使用与普通扫描相同的规则写基线（不含 .git）
+        await snapshots.WriteAsync(ws.Id, Scan(target, includeGitMetadata: false), SnapshotStatus.Success, ct);
     }
     catch
     {

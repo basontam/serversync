@@ -281,7 +281,7 @@ public sealed class TtmuxLauncher(
     public static string BuildRemoteCommand(Workspace ws)
     {
         var sessionId = SafeTmuxId(
-            string.IsNullOrWhiteSpace(ws.RemoteSessionId) ? ws.Name : ws.RemoteSessionId);
+            ws.EffectiveRemoteSessionId);
 
         var claudeDir = ws.EffectiveClaudePath;
         var claudeCommand = BuildClaudeLaunchCommand(

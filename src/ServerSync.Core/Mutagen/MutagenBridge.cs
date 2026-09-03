@@ -156,10 +156,8 @@ public sealed class MutagenBridge(string mutagenPath, ProcessRunner? runner = nu
 
         // 暖存保持默认（~/.mutagen），不污染同步目录 —— DiffScanner 干净预览的前提
 
-        foreach (var rule in ws.ExcludeRules
-                     .Concat(Workspace.BuiltInExcludes)
-                     .Where(r => !string.IsNullOrWhiteSpace(r))
-                     .Distinct(StringComparer.Ordinal))
+        // .git 由 GitHistoryBridge 负责对象/引用交接，不通过 Mutagen 逐文件覆盖。
+        foreach (var rule in Workspace.BuildWorktreeExcludeRules(ws.ExcludeRules))
         {
             args.Add("--ignore");
             args.Add(rule);
@@ -182,6 +180,114 @@ public sealed class MutagenBridge(string mutagenPath, ProcessRunner? runner = nu
             : $"{ws.SshUser}@{ws.SshHost}";
 
         return $"{hostPart}:{ws.RemotePath}";
+    }
+
+    /// <summary>
+    /// 判断已有 Mutagen 会话是否仍绑定当前工作区的两端路径。
+    /// 工作区可以复用并切换同步目录；此时旧会话不能继续 flush，否则差异会一直重复。
+    /// </summary>
+    public static bool SessionMatchesWorkspace(
+        MutagenSession session,
+        Workspace ws,
+        WorkMode? expectedMode = null)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(ws);
+
+        if (!LocalPathsEqual(session.Alpha.Path, ws.LocalPath) ||
+            !RemotePathsEqual(session.Beta.Path, ws.RemotePath))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(session.Beta.Protocol) &&
+            !string.Equals(session.Beta.Protocol, "ssh", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var expectedHost = HostPart(ws.SshHost);
+        if (!string.IsNullOrWhiteSpace(session.Beta.Host) &&
+            !string.Equals(session.Beta.Host, expectedHost, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(ws.SshUser) &&
+            !string.IsNullOrWhiteSpace(session.Beta.User) &&
+            !string.Equals(session.Beta.User, ws.SshUser, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (expectedMode is { } mode && !SessionConfigurationMatches(session, ws, mode))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool SessionConfigurationMatches(
+        MutagenSession session,
+        Workspace ws,
+        WorkMode mode)
+    {
+        var expectedSyncMode = mode == WorkMode.Mirror
+            ? "one-way-replica"
+            : "two-way-safe";
+        var expectedWatchMode = mode == WorkMode.Realtime ? "portable" : "no-watch";
+
+        if (!string.Equals(session.Mode, expectedSyncMode, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(session.Watch?.Mode, expectedWatchMode, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var expectedRules = Workspace.BuildWorktreeExcludeRules(ws.ExcludeRules);
+        var actualRules = session.Ignore?.Paths ?? [];
+        return actualRules.Count == expectedRules.Count &&
+               expectedRules.All(rule => actualRules.Contains(rule, StringComparer.Ordinal));
+    }
+
+    private static bool LocalPathsEqual(string? actual, string expected)
+    {
+        if (string.IsNullOrWhiteSpace(actual))
+        {
+            return false;
+        }
+
+        var left = actual.Trim().Replace('/', '\\').TrimEnd('\\');
+        var right = expected.Trim().Replace('/', '\\').TrimEnd('\\');
+        return string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool RemotePathsEqual(string? actual, string expected)
+    {
+        if (string.IsNullOrWhiteSpace(actual))
+        {
+            return false;
+        }
+
+        var left = actual.Trim().Replace('\\', '/');
+        var right = expected.Trim().Replace('\\', '/');
+        while (left.Length > 1 && left.EndsWith('/'))
+        {
+            left = left[..^1];
+        }
+
+        while (right.Length > 1 && right.EndsWith('/'))
+        {
+            right = right[..^1];
+        }
+
+        return string.Equals(left, right, StringComparison.Ordinal);
+    }
+
+    private static string HostPart(string value)
+    {
+        var at = value.LastIndexOf('@');
+        return at >= 0 && at < value.Length - 1 ? value[(at + 1)..] : value;
     }
 
     public Task<ProcessResult> FlushAsync(string sessionName, CancellationToken ct = default) =>

@@ -84,19 +84,9 @@ public sealed class ProcessRunner
         }
         else
         {
-            // 如果启动器的当前目录已被移动或删除，Process.Start 会把它误报为
-            // “找不到文件”。使用应用目录作为稳定回退目录。
-            try
-            {
-                if (!Directory.Exists(Environment.CurrentDirectory))
-                {
-                    psi.WorkingDirectory = AppContext.BaseDirectory;
-                }
-            }
-            catch
-            {
-                psi.WorkingDirectory = AppContext.BaseDirectory;
-            }
+            // 打包应用更新或用户移动工作区后，启动器的当前目录可能已经
+            // 不存在。始终使用应用目录，避免 ssh.exe 被误报为无法启动。
+            psi.WorkingDirectory = AppContext.BaseDirectory;
         }
 
         using var process = new Process { StartInfo = psi };
@@ -134,7 +124,7 @@ public sealed class ProcessRunner
         };
 
         var sshGateHeld = false;
-        if (IsSshExecutable(executable))
+        if (IsSshExecutable(executable) || IsScpExecutable(executable))
         {
             await SshProcessGate.WaitAsync(ct).ConfigureAwait(false);
             sshGateHeld = true;
@@ -230,6 +220,9 @@ public sealed class ProcessRunner
 
     private static bool IsSshExecutable(string executable) =>
         string.Equals(Path.GetFileName(executable), "ssh.exe", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsScpExecutable(string executable) =>
+        string.Equals(Path.GetFileName(executable), "scp.exe", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsStartRetryable(Exception exception) =>
         exception is System.ComponentModel.Win32Exception or

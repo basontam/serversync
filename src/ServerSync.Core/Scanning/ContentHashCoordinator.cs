@@ -5,9 +5,9 @@ namespace ServerSync.Core.Scanning;
 /// <summary>
 /// 决定哪些文件需要读取内容哈希。
 ///
-/// 元数据扫描始终先行，只有同路径、同类型、同大小且可能存在歧义的文件
-/// 才进入这里。这样可以消除“传输后 mtime 被改写”造成的假冲突，又不会把
-/// 两端所有文件在每次操作中都重新读一遍。
+/// 元数据扫描始终先行，只有同路径、同类型且可能存在歧义的文件才进入这里。
+/// 大小不同的文本文件也必须进入哈希，以便识别 Windows CRLF 与 Linux LF
+/// 造成的字节数差异；其余未变化文件继续复用缓存，避免每次重读整个工作区。
 /// </summary>
 public static class ContentHashCoordinator
 {
@@ -15,8 +15,8 @@ public static class ContentHashCoordinator
     /// 返回需要在本地和远端做内容校验的相对路径。
     ///
     /// Checksum：
-    /// - 没有基线时，校验两端同路径同大小的文件；
-    /// - 有基线时，只校验相对基线或跨端元数据发生变化的文件。
+    /// - 没有基线时，校验两端同路径的普通文件（包括大小不同的文本文件）；
+    /// - 有基线或端点指纹缓存时，只校验没有可复用内容身份的文件。
     /// Always：校验所有两端都存在且大小相同的文件。
     /// SizeAndTime：完全不读取内容。
     /// </summary>
@@ -37,23 +37,19 @@ public static class ContentHashCoordinator
         }
 
         var result = new List<string>();
-        var hasBaseline = baseline.Count > 0;
 
         foreach (var (path, localEntry) in local)
         {
             if (localEntry.IsDir || localEntry.IsSymlink ||
                 !remote.TryGetValue(path, out var remoteEntry) ||
-                remoteEntry.IsDir || remoteEntry.IsSymlink ||
-                localEntry.Size != remoteEntry.Size)
+                remoteEntry.IsDir || remoteEntry.IsSymlink)
             {
                 continue;
             }
 
             if (options.Checksum == ChecksumPolicy.Always ||
-                !hasBaseline ||
-                !SameMetadata(localEntry, remoteEntry) ||
-                !HasReusableBaselineHash(localEntry, baseline) ||
-                !HasReusableBaselineHash(remoteEntry, baseline))
+                !HasReusableHash(localEntry, baseline) ||
+                !HasReusableHash(remoteEntry, baseline))
             {
                 result.Add(path);
             }
@@ -70,21 +66,30 @@ public static class ContentHashCoordinator
     public static void ReuseBaselineHashes(
         IReadOnlyDictionary<string, Entry> baseline,
         IDictionary<string, Entry> entries)
+        => ReuseKnownHashes(baseline, entries);
+
+    /// <summary>
+    /// 从基线或某个端点的持久化指纹缓存复用内容哈希。
+    /// 两者的命中规则相同，单独保留旧方法名兼容现有调用方。
+    /// </summary>
+    public static void ReuseKnownHashes(
+        IReadOnlyDictionary<string, Entry> known,
+        IDictionary<string, Entry> entries)
     {
-        ArgumentNullException.ThrowIfNull(baseline);
+        ArgumentNullException.ThrowIfNull(known);
         ArgumentNullException.ThrowIfNull(entries);
 
         foreach (var (path, entry) in entries.ToList())
         {
-            if (entry.IsDir || entry.IsSymlink ||
-                !baseline.TryGetValue(path, out var baseEntry) ||
-                baseEntry.Hash is null ||
-                !SameMetadata(entry, baseEntry))
+            if (entry.IsDir || entry.IsSymlink || entry.Hash is not null ||
+                !known.TryGetValue(path, out var knownEntry) ||
+                knownEntry.Hash is null ||
+                !SameMetadata(entry, knownEntry))
             {
                 continue;
             }
 
-            entries[path] = entry with { Hash = baseEntry.Hash };
+            entries[path] = entry with { Hash = knownEntry.Hash };
         }
     }
 
@@ -106,11 +111,12 @@ public static class ContentHashCoordinator
         }
     }
 
-    private static bool HasReusableBaselineHash(
+    private static bool HasReusableHash(
         Entry entry,
         IReadOnlyDictionary<string, Entry> baseline)
     {
-        return baseline.TryGetValue(entry.Path, out var baseEntry) &&
+        return entry.Hash is not null ||
+               baseline.TryGetValue(entry.Path, out var baseEntry) &&
                baseEntry.Hash is not null &&
                SameMetadata(entry, baseEntry);
     }

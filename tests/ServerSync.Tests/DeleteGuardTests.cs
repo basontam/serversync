@@ -297,12 +297,105 @@ public class MutagenBridgeArgsTests
     }
 
     [Fact]
+    public void BuildCreateArgs_ExcludesGitMetadataFromWorktreeSync()
+    {
+        var ws = Ws();
+        ws.ExcludeRules = [".git", "node_modules", ".GIT/"];
+
+        var args = MutagenBridge.BuildCreateArgs(ws, WorkMode.Realtime);
+
+        args.Should().Contain(".git");
+        args.Count(a => a.Equals(".git", StringComparison.OrdinalIgnoreCase)).Should().Be(1);
+        args.Should().Contain("node_modules");
+    }
+
+    [Fact]
     public void RemoteUrl_IncludesUserWhenSpecified()
     {
         var ws = Ws();
         ws.SshUser = "ubuntu";
 
         MutagenBridge.RemoteUrl(ws).Should().Be("ubuntu@example-host:/opt/ws/demo");
+    }
+
+    [Fact]
+    public void SessionMatchesWorkspace_UsesBothEndpointPaths()
+    {
+        var ws = Ws();
+        var session = new MutagenSession
+        {
+            Alpha = new MutagenEndpoint
+            {
+                Protocol = "local",
+                Path = ws.LocalPath,
+            },
+            Beta = new MutagenEndpoint
+            {
+                Protocol = "ssh",
+                Host = ws.SshHost,
+                Path = ws.RemotePath,
+            },
+        };
+
+        MutagenBridge.SessionMatchesWorkspace(session, ws).Should().BeTrue();
+
+        session.Beta.Path = "/opt/ws/old-project";
+        MutagenBridge.SessionMatchesWorkspace(session, ws).Should().BeFalse();
+    }
+
+    [Fact]
+    public void SessionMatchesWorkspace_AllowsTrailingPathSeparators()
+    {
+        var ws = Ws();
+        var session = new MutagenSession
+        {
+            Alpha = new MutagenEndpoint
+            {
+                Protocol = "local",
+                Path = ws.LocalPath + "\\",
+            },
+            Beta = new MutagenEndpoint
+            {
+                Protocol = "ssh",
+                Host = ws.SshHost,
+                Path = ws.RemotePath + "/",
+            },
+        };
+
+        MutagenBridge.SessionMatchesWorkspace(session, ws).Should().BeTrue();
+    }
+
+    [Fact]
+    public void SessionMatchesWorkspace_RejectsDifferentModeOrIgnoreRules()
+    {
+        var ws = Ws();
+        ws.ExcludeRules = ["node_modules"];
+        var session = new MutagenSession
+        {
+            Mode = "two-way-safe",
+            Watch = new MutagenWatchConfig { Mode = "portable" },
+            Ignore = new MutagenIgnoreConfig
+            {
+                Paths = Workspace.BuildWorktreeExcludeRules(ws.ExcludeRules),
+            },
+            Alpha = new MutagenEndpoint
+            {
+                Protocol = "local",
+                Path = ws.LocalPath,
+            },
+            Beta = new MutagenEndpoint
+            {
+                Protocol = "ssh",
+                Host = ws.SshHost,
+                Path = ws.RemotePath,
+            },
+        };
+
+        MutagenBridge.SessionMatchesWorkspace(session, ws, WorkMode.Realtime).Should().BeTrue();
+        MutagenBridge.SessionMatchesWorkspace(session, ws, WorkMode.Manual).Should().BeFalse();
+
+        session.Ignore!.Paths!.Add(".git");
+        MutagenBridge.SessionMatchesWorkspace(session, ws, WorkMode.Realtime).Should().BeFalse();
     }
 
     [Fact]

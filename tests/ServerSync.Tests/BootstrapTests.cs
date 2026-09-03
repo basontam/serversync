@@ -168,6 +168,39 @@ public class BootstrapServiceTests : IDisposable
         BootstrapService.NeedsBootstrap(exists, empty, hasBaseline).Should().Be(expected);
 
     [Fact]
+    public void BuildTargetCleanupChangesPlansOnlyOrdinaryTargetExtras()
+    {
+        static Entry FileEntry(string path, long size = 10) =>
+            new(path, false, size, 1_788_000_000_000);
+        static Entry DirectoryEntry(string path) =>
+            new(path, true, 0, 1_788_000_000_000);
+
+        var target = new Dictionary<string, Entry>(StringComparer.Ordinal)
+        {
+            ["old-v23.pptx"] = FileEntry("old-v23.pptx"),
+            ["keep.txt"] = FileEntry("keep.txt"),
+            ["old-dir"] = DirectoryEntry("old-dir"),
+            [".git"] = DirectoryEntry(".git"),
+            [".git/objects/old"] = FileEntry(".git/objects/old", 20),
+        };
+        var source = new Dictionary<string, Entry>(StringComparer.Ordinal)
+        {
+            ["keep.txt"] = FileEntry("keep.txt"),
+        };
+
+        var changes = BootstrapService.BuildTargetCleanupChanges(
+            target,
+            source,
+            ChangeFlow.RemoteToLocal);
+
+        changes.Select(change => change.Path).Should().BeEquivalentTo(
+            ["old-v23.pptx", "old-dir"]);
+        changes.Should().OnlyContain(change =>
+            change.Kind == ChangeKind.Delete &&
+            change.Flow == ChangeFlow.RemoteToLocal);
+    }
+
+    [Fact]
     public void FormatLocalTarFailure_IncludesTarDiagnostic()
     {
         BootstrapService.FormatLocalTarFailure(1, "tar: Cannot open: Permission denied")
@@ -246,6 +279,30 @@ public class BootstrapServiceTests : IDisposable
         BootstrapService.MoveContentsUp(tmp, _root);
 
         File.ReadAllText(Path.Combine(_root, "dup.txt")).Should().Be("new");
+    }
+
+    [Fact]
+    public void MoveContentsUp_ReplacesConflictingFileAndDirectoryTypes()
+    {
+        var fileSource = Path.Combine(_root, ".serversync-tmp-file");
+        Directory.CreateDirectory(fileSource);
+        File.WriteAllText(Path.Combine(fileSource, "same"), "file");
+        Directory.CreateDirectory(Path.Combine(_root, "same"));
+        File.WriteAllText(Path.Combine(_root, "same", "old.txt"), "old");
+
+        BootstrapService.MoveContentsUp(fileSource, _root);
+
+        File.ReadAllText(Path.Combine(_root, "same")).Should().Be("file");
+
+        var directorySource = Path.Combine(_root, ".serversync-tmp-directory");
+        Directory.CreateDirectory(directorySource);
+        Directory.CreateDirectory(Path.Combine(directorySource, "same"));
+        File.WriteAllText(Path.Combine(directorySource, "same", "new.txt"), "new");
+        File.WriteAllText(Path.Combine(_root, "same"), "file");
+
+        BootstrapService.MoveContentsUp(directorySource, _root);
+
+        File.ReadAllText(Path.Combine(_root, "same", "new.txt")).Should().Be("new");
     }
 
     [Fact]

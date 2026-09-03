@@ -52,7 +52,7 @@ public class ConfigStoreTests
 
         // ClaudeWorkingDir 留空——RemotePath 已包含它，避免 BuildRemoteCommand 二次拼接
         ws.ClaudeWorkingDir.Should().BeEmpty();
-        ws.RemoteSessionId.Should().Be("crw-example-host");
+        ws.RemoteSessionId.Should().BeEmpty();
     }
 
     [Fact]
@@ -194,6 +194,62 @@ public class ConfigStoreTests
             .Should().Be("/srv/example");
         config.Workspaces[1].EffectiveClaudePath
             .Should().Be("/srv/example");
+    }
+
+    [Fact]
+    public void MigrateLegacyWorkspacePaths_ClearsHostScopedRemoteSessionName()
+    {
+        var config = new AppConfig
+        {
+            Workspaces =
+            [
+                new Workspace
+                {
+                    Name = "managed-example",
+                    SshHost = "managed-example",
+                    LocalPath = @"C:\Users\example-user\ServerSync\managed-example",
+                    RemotePath = "/srv/example/claude/sample-build",
+                    RemoteSessionId = "managed-example",
+                },
+                new Workspace
+                {
+                    Name = "custom",
+                    SshHost = "managed-example",
+                    LocalPath = @"C:\Users\example-user\ServerSync\custom",
+                    RemotePath = "/srv/example/claude/example-project",
+                    RemoteSessionId = "my-claude-session",
+                },
+            ],
+        };
+
+        WorkspaceRepository.MigrateLegacyWorkspacePaths(config).Should().BeTrue();
+
+        config.Workspaces[0].RemoteSessionId.Should().BeEmpty();
+        config.Workspaces[0].EffectiveRemoteSessionId
+            .Should().StartWith("serversync-managed-example-sample-build-");
+        config.Workspaces[1].RemoteSessionId.Should().Be("my-claude-session");
+    }
+
+    [Fact]
+    public void MigrateLegacyWorkspacePaths_RemovesGitExcludeRules()
+    {
+        var config = new AppConfig
+        {
+            Workspaces =
+            [
+                new Workspace
+                {
+                    Name = "demo",
+                    SshHost = "example-host",
+                    LocalPath = @"C:\demo",
+                    RemotePath = "/opt/demo",
+                    ExcludeRules = [".git", ".GIT/", "node_modules"],
+                },
+            ],
+        };
+
+        WorkspaceRepository.MigrateLegacyWorkspacePaths(config).Should().BeTrue();
+        config.Workspaces[0].ExcludeRules.Should().Equal("node_modules");
     }
 
     [Fact]

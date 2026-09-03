@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using ServerSync.Core.Models;
 using ServerSync.Core.Platform;
 using ServerSync.Core.Safety;
@@ -21,7 +20,8 @@ public sealed class LocalScanner
         IReadOnlyList<string>? excludeRules = null,
         bool longPathsEnabled = false,
         CancellationToken ct = default,
-        Action<ScanProgress>? progress = null)
+        Action<ScanProgress>? progress = null,
+        bool includeGitMetadata = true)
     {
         if (!Directory.Exists(localRoot))
         {
@@ -40,11 +40,11 @@ public sealed class LocalScanner
             MatchType = MatchType.Simple,
         };
 
-        var rules = (excludeRules ?? [])
-            .Concat(Workspace.BuiltInExcludes)
-            .Where(x => !string.IsNullOrWhiteSpace(x))
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+        // 首包需要枚举 .git 以校验完整历史；普通差异扫描则由
+        // GitHistoryBridge 处理 Git，避免把 index/reflog 当作普通文件。
+        var rules = includeGitMetadata
+            ? Workspace.BuildEffectiveExcludeRules(excludeRules)
+            : Workspace.BuildWorktreeExcludeRules(excludeRules);
 
         var entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
         var skipped = new List<string>();
@@ -52,7 +52,7 @@ public sealed class LocalScanner
 
         // 单次遍历同时拿目录和文件，并在发现排除目录时直接剪枝。
         // 原实现分别递归 EnumerateDirectories/EnumerateFiles，导致大型
-        // node_modules、.git 等排除目录被完整走两遍，这是扫描慢的主要来源。
+        // node_modules 等排除目录被完整走两遍，这是扫描慢的主要来源。
         var pending = new Stack<string>();
         pending.Push(localRoot);
         var scanned = 0;
@@ -174,7 +174,7 @@ public sealed class LocalScanner
                     bufferSize: 1024 * 1024,
                     options: FileOptions.SequentialScan);
 
-                hashes[path] = SHA256.HashData(stream);
+                hashes[path] = ContentHasher.Compute(stream, path);
                 count++;
                 if (progress is not null && (count == 1 || count % 100 == 0))
                 {

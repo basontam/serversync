@@ -93,6 +93,16 @@ public sealed class Workspace
     /// <summary>远端 tmux 会话名，用于断线重连接回 Claude 会话。</summary>
     public string RemoteSessionId { get; set; } = string.Empty;
 
+    /// <summary>
+    /// 实际使用的远端 tmux 会话名。留空或检测到旧版主机级默认值时，
+    /// 按 SSH 主机和 Claude 工作目录生成，避免不同项目共用一个远端会话。
+    /// </summary>
+    public string EffectiveRemoteSessionId =>
+        string.IsNullOrWhiteSpace(RemoteSessionId) ||
+        WorkspacePathMigration.IsLegacyRemoteSessionId(RemoteSessionId, SshHost)
+            ? WorkspacePathMigration.DefaultRemoteSessionId(SshHost, EffectiveClaudePath)
+            : RemoteSessionId.Trim();
+
     /// <summary>本地 ttmux workspace 名，默认 serversync/&lt;Name&gt;。</summary>
     public string TtmuxWorkspace { get; set; } = string.Empty;
 
@@ -130,9 +140,43 @@ public sealed class Workspace
     [
         "node_modules", "dist", "build", ".next", ".turbo", ".cache",
         ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache",
-        ".git",
         "Thumbs.db", "desktop.ini", ".DS_Store", "*.pyc",
     ];
+
+    /// <summary>
+    /// 构造实际传给扫描器、首包和 Mutagen 的排除规则。
+    /// Git 元数据必须双端同步，即使旧配置仍保存了 .git，也不能重新排除它。
+    /// </summary>
+    public static List<string> BuildEffectiveExcludeRules(IEnumerable<string>? rules)
+    {
+        return (rules ?? [])
+            .Concat(BuiltInExcludes)
+            .Where(rule => !string.IsNullOrWhiteSpace(rule))
+            .Where(rule => !IsGitMetadataRule(rule))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+    }
+
+    /// <summary>
+    /// 普通工作树同步使用的排除规则。
+    ///
+    /// .git 不再作为普通文件逐个覆盖：提交对象、引用和分支由
+    /// GitHistoryBridge 通过 Git 原生命令交接。这样既不会把 index、reflog
+    /// 等易变文件当成冲突，也不会因为逐文件覆盖破坏另一端的历史。
+    /// 首包打包仍使用 BuildEffectiveExcludeRules，以便把完整 Git 历史带到目标端。
+    /// </summary>
+    public static List<string> BuildWorktreeExcludeRules(IEnumerable<string>? rules) =>
+        BuildEffectiveExcludeRules(rules)
+            .Append(".git")
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+    /// <summary>判断排除规则是否试图排除整个 .git 目录。</summary>
+    public static bool IsGitMetadataRule(string? rule)
+    {
+        var normalized = rule?.Trim().TrimEnd('/', '\\');
+        return string.Equals(normalized, ".git", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>与原版 .gitignore 中的敏感规则保持一致。</summary>
     public static readonly string[] DefaultSensitivePatterns =

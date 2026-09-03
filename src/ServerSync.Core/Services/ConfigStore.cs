@@ -262,7 +262,8 @@ public sealed class WorkspaceRepository
                 RemoteRootPath = browseRoot,
                 // managed-example 预置已有 Claude 根目录，其它主机从 SSH 探测的根目录开始选择。
                 RemotePath = WorkspacePathMigration.DefaultRemotePath(browseRoot, host),
-                RemoteSessionId = safeName,
+                // 留空表示按主机和远端同步目录自动生成，避免同一主机的项目共用会话。
+                RemoteSessionId = string.Empty,
                 ClaudeCommand = WorkspacePathMigration.DefaultClaudeCommand(host),
             });
         }

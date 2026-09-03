@@ -5,6 +5,7 @@ using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ServerSync.Core.Bootstrap;
+using ServerSync.Core.Git;
 using ServerSync.Core.Models;
 using ServerSync.Core.Mutagen;
 using ServerSync.Core.Observability;
@@ -592,20 +593,30 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             return false;
         }
 
+        string localFullPath;
         try
         {
-            ws.LocalPath = IOPath.GetFullPath(local);
+            localFullPath = IOPath.GetFullPath(local);
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
         {
             error = $"本地同步目录无效：{ex.Message}";
             return false;
         }
+        var syncPathsChanged =
+            !string.Equals(ws.LocalPath, localFullPath, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(ws.RemotePath, remote, StringComparison.Ordinal);
+        ws.LocalPath = localFullPath;
         ws.RemotePath = remote;
         ws.RemoteRootPath = remoteRoot;
         ws.ClaudeWorkingDir = string.Empty;
         ws.RemoteSessionId = RemoteSessionIdEditor.Trim();
         ws.ClaudeSessionId = ClaudeSessionIdEditor.Trim();
+
+        if (syncPathsChanged)
+        {
+            _state.ClearEndpointFingerprints(ws.Id);
+        }
 
         _repo.Upsert(ws);
         RefreshWorkspaceItem(ws);
@@ -1342,16 +1353,39 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             ? DiffScanner.NoBaseline
             : _state.LoadSnapshotEntries(baselineInfo.Id)
                 .ToDictionary(e => e.Path, e => e, StringComparer.Ordinal);
+        var localFingerprints = _state.LoadEndpointFingerprints(ws.Id, Endpoint.Local);
+        var remoteFingerprints = _state.LoadEndpointFingerprints(ws.Id, Endpoint.Remote);
 
         try
         {
+            // 工作区可以切换远端项目；旧 Mutagen 会话若仍绑定旧端点，
+            // 后面的 flush 只会同步旧目录，导致当前扫描差异执行后反复出现。
+            if (_bridge is not null)
+            {
+                try
+                {
+                    await ReconcileMutagenSessionAsync(ws, CurrentMode, operationCts.Token)
+                        .ConfigureAwait(true);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // 独立的本地/远端清单仍可用于诊断；执行时会再次严格校验。
+                    StatusMessage += $"；同步会话路径校验失败：{ex.Message}";
+                }
+            }
+
             localTask = Task.Run(
                 () => new LocalScanner().Scan(
                     ws.LocalPath,
                     ws.ExcludeRules,
                     ct: operationCts.Token,
                     progress: p => ReportScanProgress(
-                        operationCts, $"本地扫描中：已读取 {p.EntryCount} 项…")),
+                        operationCts, $"本地扫描中：已读取 {p.EntryCount} 项…"),
+                    includeGitMetadata: false),
                 operationCts.Token);
 
             LocalScanResult localResult;
@@ -1371,9 +1405,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                     ws.SshHost,
                     ws.RemotePath,
                     ws.ExcludeRules,
+                    sshPath: _sshEnv.SshPath,
                     ct: operationCts.Token,
                     progress: p => ReportScanProgress(
-                        operationCts, $"远端扫描中：已读取 {p.EntryCount} 项…"));
+                        operationCts, $"远端扫描中：已读取 {p.EntryCount} 项…"),
+                    includeGitMetadata: false);
                 remoteResult = await remoteTask.ConfigureAwait(true);
                 ReportScanProgress(
                     operationCts,
@@ -1385,9 +1421,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                     ws.SshHost,
                     ws.RemotePath,
                     ws.ExcludeRules,
+                    sshPath: _sshEnv.SshPath,
                     ct: operationCts.Token,
                     progress: p => ReportScanProgress(
-                        operationCts, $"远端扫描中：已读取 {p.EntryCount} 项…"));
+                        operationCts, $"远端扫描中：已读取 {p.EntryCount} 项…"),
+                    includeGitMetadata: false);
 
                 LocalScanResult? local = null;
                 RemoteScanResult? remote = null;
@@ -1418,10 +1456,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 remoteResult = remote!;
             }
 
-            // 基线中已经保存的哈希可以直接复用；只有元数据发生变化或
-            // 没有基线的同路径文件才需要再读取两端内容。
-            ContentHashCoordinator.ReuseBaselineHashes(baseline, localResult.Entries);
-            ContentHashCoordinator.ReuseBaselineHashes(baseline, remoteResult.Entries);
+            // 基线和两端指纹缓存中已经保存的哈希可以直接复用；只有
+            // 没有可确认内容身份的同路径文件才需要再读取两端内容。
+            ContentHashCoordinator.ReuseKnownHashes(baseline, localResult.Entries);
+            ContentHashCoordinator.ReuseKnownHashes(localFingerprints, localResult.Entries);
+            ContentHashCoordinator.ReuseKnownHashes(baseline, remoteResult.Entries);
+            ContentHashCoordinator.ReuseKnownHashes(remoteFingerprints, remoteResult.Entries);
 
             var hashPaths = ContentHashCoordinator.SelectPaths(
                 baseline, localResult.Entries, remoteResult.Entries, ws.Options);
@@ -1432,7 +1472,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                     operationCts,
                     $"正在校验 {hashPaths.Count} 个同路径文件内容（顺序读取，避免占满远端）…");
 
-                var localHashTask = Task.Run(
+                // 本地和远端内容校验不并发，避免扫描大仓库时同时压满
+                // 本地磁盘和远端容器 CPU；指纹缓存会让后续扫描跳过已验证文件。
+                var localHashes = await Task.Run(
                     () => LocalScanner.HashEntries(
                         ws.LocalPath,
                         localResult.Entries,
@@ -1440,18 +1482,16 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                         operationCts.Token,
                         p => ReportScanProgress(
                             operationCts, $"本地内容校验中：已完成 {p.EntryCount} 项…")),
-                    operationCts.Token);
-                var remoteHashTask = new RemoteScanner().HashAsync(
+                    operationCts.Token).ConfigureAwait(true);
+                var remoteHashes = await new RemoteScanner().HashAsync(
                     ws.SshHost,
                     ws.RemotePath,
                     hashPaths,
+                    sshPath: _sshEnv.SshPath,
                     ct: operationCts.Token,
                     progress: p => ReportScanProgress(
-                        operationCts, $"远端内容校验中：已完成 {p.EntryCount} 项…"));
-
-                await Task.WhenAll(localHashTask, remoteHashTask).ConfigureAwait(true);
-                var localHashes = await localHashTask.ConfigureAwait(true);
-                var remoteHashes = await remoteHashTask.ConfigureAwait(true);
+                        operationCts, $"远端内容校验中：已完成 {p.EntryCount} 项…"))
+                    .ConfigureAwait(true);
                 ContentHashCoordinator.ApplyHashes(localResult.Entries, localHashes.Hashes);
                 ContentHashCoordinator.ApplyHashes(remoteResult.Entries, remoteHashes.Hashes);
                 hashFailures = localHashes.FailedPaths.Count + remoteHashes.FailedPaths.Count;
@@ -1498,6 +1538,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             }
 
             ApplyPlan(plan, ws, remoteResult.FileCount, localResult, baselineInfo is null);
+            SaveEndpointFingerprints(localResult.Entries, remoteResult.Entries, ws);
             if (_engineExcludedConflictCount > 0)
             {
                 StatusMessage +=
@@ -1680,10 +1721,49 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         StatusMessage = "执行同步…";
 
         var pausedForDelete = false;
+        var pausedForGit = false;
+        string? gitHistoryMessage = null;
         try
         {
             var sessionName = MutagenBridge.SessionName(ws);
-            var sessions = await _bridge.ListAsync(ws.Id).ConfigureAwait(true);
+            var sessions = await ReconcileMutagenSessionAsync(ws, CurrentMode).ConfigureAwait(true);
+
+            // Git 历史交接可能切换工作树或更新工作树。实时会话必须先暂停，
+            // 否则 Mutagen 与 git checkout/merge 会同时写同一批普通文件。
+            if (CurrentMode == WorkMode.Realtime && sessions.Count > 0)
+            {
+                var session = sessions.FirstOrDefault(s =>
+                    string.Equals(s.Name, sessionName, StringComparison.Ordinal))
+                    ?? sessions[0];
+                if (!session.Paused && !session.IsHalted)
+                {
+                    var pause = await _bridge
+                        .PauseAsync(sessionName)
+                        .ConfigureAwait(true);
+                    if (!pause.Success)
+                    {
+                        throw new ProcessException($"暂停同步会话失败：{pause.Combined}", pause);
+                    }
+
+                    pausedForGit = true;
+                }
+            }
+
+            StatusMessage = "交接 Git 历史…";
+            var gitHistory = await new GitHistoryBridge()
+                .ReconcileAsync(ws)
+                .ConfigureAwait(true);
+            if (!gitHistory.Success)
+            {
+                throw new InvalidOperationException(gitHistory.Message);
+            }
+
+            if (gitHistory.Changed)
+            {
+                gitHistoryMessage = gitHistory.Message;
+                StatusMessage = gitHistory.Message;
+            }
+
             var selectedChanges = Changes
                 .Where(row => row.IsSelected &&
                               !row.Change.IsExcluded)
@@ -1701,7 +1781,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             // 先暂停，落实计划中的删除/目标替换，再恢复并 flush。
             if (hasDeletionPreparation &&
                 CurrentMode == WorkMode.Realtime &&
-                sessions.Count > 0)
+                sessions.Count > 0 &&
+                !pausedForGit)
             {
                 var session = sessions.FirstOrDefault(s =>
                     string.Equals(s.Name, sessionName, StringComparison.Ordinal))
@@ -1738,7 +1819,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 }
             }
 
-            if (pausedForDelete)
+            if (pausedForDelete || pausedForGit)
             {
                 var resume = await _bridge
                     .ResumeAsync(sessionName)
@@ -1749,6 +1830,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 }
 
                 pausedForDelete = false;
+                pausedForGit = false;
             }
 
             if (sessions.Count == 0)
@@ -1784,26 +1866,21 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 StatusMessage = "同步完成";
             }
 
-            string? baselineWarning = null;
-            try
-            {
-                await UpdateBaselineAfterSyncAsync(ws).ConfigureAwait(true);
-            }
-            catch (Exception ex)
-            {
-                // 同步本身已经成功；基线不完整时不能覆盖旧基线，避免下一次扫描误删。
-                baselineWarning = ex.Message;
-                StatusMessage = $"同步完成，但基线更新失败：{baselineWarning}";
-            }
+            // flush 只代表引擎接受了命令；只有两端复扫、内容校验和 Git
+            // 历史都通过，才允许把这一刻写成新的共同基线。
+            var verification = await VerifyAndUpdateBaselineAfterSyncAsync(ws)
+                .ConfigureAwait(true);
+            StatusMessage = verification.Message;
 
-            _state.AppendHistory(ws.Id, CurrentMode.ToString(), "OK", PlanSummary);
-            if (baselineWarning is not null)
+            _state.AppendHistory(
+                ws.Id,
+                CurrentMode.ToString(),
+                "OK",
+                $"{PlanSummary}；{verification.Details}");
+
+            if (gitHistoryMessage is not null)
             {
-                _state.AppendHistory(
-                    ws.Id,
-                    CurrentMode.ToString(),
-                    "Warning",
-                    $"同步已完成，但未写入新基线：{baselineWarning}");
+                StatusMessage += $"；{gitHistoryMessage}";
             }
 
             LoadHistoryRows();
@@ -1817,7 +1894,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
         finally
         {
-            if (pausedForDelete)
+            if (pausedForDelete || pausedForGit)
             {
                 try
                 {
@@ -1838,6 +1915,56 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             IsBusy = false;
             IsProgressIndeterminate = false;
         }
+    }
+
+    /// <summary>
+    /// 返回当前工作区可复用的 Mutagen 会话。
+    /// 发现会话仍绑定旧本地/远端目录时只终止会话，不触碰任何端点文件，
+    /// 随后的执行流程会按当前配置重新创建会话。
+    /// </summary>
+    private async Task<List<MutagenSession>> ReconcileMutagenSessionAsync(
+        Workspace ws,
+        WorkMode mode,
+        CancellationToken ct = default)
+    {
+        if (_bridge is null)
+        {
+            return [];
+        }
+
+        var sessions = await _bridge.ListAsync(ws.Id, ct).ConfigureAwait(true);
+        var stale = sessions
+            .Where(session => !MutagenBridge.SessionMatchesWorkspace(session, ws, mode))
+            .ToList();
+
+        foreach (var session in stale)
+        {
+            var name = string.IsNullOrWhiteSpace(session.Name)
+                ? MutagenBridge.SessionName(ws)
+                : session.Name;
+            var terminated = await _bridge
+                .TerminateAsync(name!, ct)
+                .ConfigureAwait(true);
+            if (!terminated.Success)
+            {
+                throw new ProcessException(
+                    $"终止旧同步会话失败：{terminated.Combined}", terminated);
+            }
+        }
+
+        if (stale.Count > 0)
+        {
+            StatusMessage = "检测到同步会话仍绑定旧目录，已清理旧会话，执行时将按当前目录重建";
+            var staleNames = stale
+                .Select(session => session.Name ?? MutagenBridge.SessionName(ws))
+                .ToHashSet(StringComparer.Ordinal);
+            return sessions
+                .Where(session => !staleNames.Contains(
+                    session.Name ?? MutagenBridge.SessionName(ws)))
+                .ToList();
+        }
+
+        return sessions;
     }
 
     /// <summary>
@@ -1910,24 +2037,142 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     }
 
     /// <summary>
-    /// 成功同步后更新共同基线。
-    /// 只扫描本地端：远端已经由 Mutagen flush 成功确认，避免为了写基线再次压远端。
+    /// 同步后的事务收口：复扫两端、按需校验内容、复核 Git 历史，全部通过后
+    /// 才写共同基线。任一项失败都不覆盖旧基线，也不清空当前计划。
     /// </summary>
-    private async Task UpdateBaselineAfterSyncAsync(Workspace ws)
+    private async Task<SyncVerificationOutcome> VerifyAndUpdateBaselineAfterSyncAsync(
+        Workspace ws)
     {
-        StatusMessage = "同步完成，更新共同基线…";
+        StatusMessage = "同步完成，复扫两端目录…";
         var previousSnapshot = _state.GetLatestSnapshot(ws.Id);
-        var previousBaseline = previousSnapshot is null
+        var baseline = previousSnapshot is null
             ? DiffScanner.NoBaseline
             : _state.LoadSnapshotEntries(previousSnapshot.Id)
                 .ToDictionary(e => e.Path, e => e, StringComparer.Ordinal);
+        var localFingerprints = _state.LoadEndpointFingerprints(ws.Id, Endpoint.Local);
+        var remoteFingerprints = _state.LoadEndpointFingerprints(ws.Id, Endpoint.Remote);
+
         var local = await Task.Run(
             () => new LocalScanner().Scan(
                 ws.LocalPath,
                 ws.ExcludeRules,
-                ct: CancellationToken.None),
+                ct: CancellationToken.None,
+                includeGitMetadata: false),
             CancellationToken.None).ConfigureAwait(true);
+        ValidatePostSyncLocalScan(local);
 
+        var remote = await new RemoteScanner().ScanAsync(
+            ws.SshHost,
+            ws.RemotePath,
+            ws.ExcludeRules,
+            sshPath: _sshEnv.SshPath,
+            ct: CancellationToken.None,
+            includeGitMetadata: false).ConfigureAwait(true);
+        if (!remote.RootExists)
+        {
+            throw new InvalidOperationException("远端同步目录不存在");
+        }
+
+        ContentHashCoordinator.ReuseKnownHashes(baseline, local.Entries);
+        ContentHashCoordinator.ReuseKnownHashes(localFingerprints, local.Entries);
+        ContentHashCoordinator.ReuseKnownHashes(baseline, remote.Entries);
+        ContentHashCoordinator.ReuseKnownHashes(remoteFingerprints, remote.Entries);
+
+        var hashPaths = ContentHashCoordinator.SelectPaths(
+            baseline, local.Entries, remote.Entries, ws.Options);
+        var hashFailures = 0;
+        if (hashPaths.Count > 0)
+        {
+            StatusMessage = $"同步后校验 {hashPaths.Count} 个文件内容…";
+
+            // 两端顺序读取，避免验证阶段再次同时占用本地磁盘和远端 CPU。
+            var localHashes = await Task.Run(
+                () => LocalScanner.HashEntries(
+                    ws.LocalPath,
+                    local.Entries,
+                    hashPaths,
+                    progress: p =>
+                    {
+                        if (p.EntryCount == 1 || p.EntryCount % 100 == 0)
+                        {
+                            RunOnUi(() => StatusMessage =
+                                $"同步后校验本地内容：已完成 {p.EntryCount}/{hashPaths.Count} 项…");
+                        }
+                    }),
+                CancellationToken.None).ConfigureAwait(true);
+            ContentHashCoordinator.ApplyHashes(local.Entries, localHashes.Hashes);
+
+            var remoteHashes = await new RemoteScanner().HashAsync(
+                ws.SshHost,
+                ws.RemotePath,
+                hashPaths,
+                sshPath: _sshEnv.SshPath,
+                ct: CancellationToken.None,
+                progress: p =>
+                {
+                    if (p.EntryCount == 1 || p.EntryCount % 100 == 0)
+                    {
+                        RunOnUi(() => StatusMessage =
+                            $"同步后校验远端内容：已完成 {p.EntryCount}/{hashPaths.Count} 项…");
+                    }
+                }).ConfigureAwait(true);
+            ContentHashCoordinator.ApplyHashes(remote.Entries, remoteHashes.Hashes);
+            hashFailures = localHashes.FailedPaths.Count + remoteHashes.FailedPaths.Count;
+        }
+
+        SaveEndpointFingerprints(local.Entries, remote.Entries, ws);
+
+        var alignment = EndpointAlignmentVerifier.Compare(
+            local.Entries,
+            remote.Entries,
+            requireContentHash: ws.Options.Checksum != ChecksumPolicy.SizeAndTime);
+        if (!alignment.IsAligned)
+        {
+            // 保留用户可见的残留计划，下一次点击“执行”仍然有明确对象；
+            // 更重要的是不把未对齐状态写成共同基线。
+            var residualPlan = new DiffScanner(ws.Options).PlanMerge(
+                baseline,
+                local.Entries,
+                remote.Entries,
+                ws.Name,
+                ws.LocalPath,
+                ws.RemotePath);
+            ApplyPlan(residualPlan, ws, remote.FileCount, local, baseline.Count == 0);
+
+            var detail = alignment.Describe();
+            if (hashFailures > 0)
+            {
+                detail += $"；另有 {hashFailures} 个文件内容读取失败";
+            }
+
+            throw new InvalidOperationException(detail);
+        }
+
+        var gitProbe = await new GitHistoryBridge()
+            .InspectAsync(ws)
+            .ConfigureAwait(true);
+        EnsureGitHistoryAligned(gitProbe);
+
+        _state.CreateSnapshot(
+            ws.Id,
+            local.Entries.Values.ToList(),
+            purpose: "baseline",
+            mode: CurrentMode.ToString().ToLowerInvariant(),
+            direction: "merge",
+            engine: "mutagen",
+            status: "success",
+            note: "after-sync/verified");
+        _state.PruneSnapshots(ws.Id);
+
+        return new SyncVerificationOutcome(
+            $"同步完成且复核通过：两端 {local.FileCount} 个文件 / " +
+            $"{ChangeRowViewModel.FormatBytes(local.TotalBytes)} 已对齐",
+            $"复扫两端通过；内容身份确认 {local.FileCount} 项，本次读取 " +
+            $"{hashPaths.Count} 项；Git 历史已对齐");
+    }
+
+    private static void ValidatePostSyncLocalScan(LocalScanResult local)
+    {
         if (!local.RootExists)
         {
             throw new InvalidOperationException("本地同步目录不存在");
@@ -1944,52 +2189,57 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             throw new InvalidOperationException(
                 $"本地有 {local.Invalid.Count} 个非法路径");
         }
+    }
 
-        // 新基线保存内容哈希：无基线时建立完整索引；有旧基线时只读取
-        // 新增或元数据变化的文件，未变化文件直接复用旧哈希。
-        if (ws.Options.Checksum != ChecksumPolicy.SizeAndTime)
+    private static void EnsureGitHistoryAligned(GitHistoryProbeResult probe)
+    {
+        if (probe.Local.IsRepository != probe.Remote.IsRepository)
         {
-            ContentHashCoordinator.ReuseBaselineHashes(previousBaseline, local.Entries);
-            var hashPaths = local.Entries.Values
-                .Where(entry => !entry.IsDir && !entry.IsSymlink)
-                .Where(entry => ws.Options.Checksum == ChecksumPolicy.Always ||
-                                !previousBaseline.TryGetValue(entry.Path, out var old) ||
-                                old.IsDir != entry.IsDir ||
-                                old.IsSymlink != entry.IsSymlink ||
-                                old.Size != entry.Size ||
-                                old.MtimeMs != entry.MtimeMs ||
-                                old.Hash is null)
-                .Select(entry => entry.Path)
-                .OrderBy(path => path, StringComparer.Ordinal)
-                .ToList();
-
-            if (hashPaths.Count > 0)
-            {
-                StatusMessage = $"同步完成，建立 {hashPaths.Count} 个文件的内容基线…";
-                var hashResult = await Task.Run(
-                    () => LocalScanner.HashEntries(
-                        ws.LocalPath, local.Entries, hashPaths),
-                    CancellationToken.None).ConfigureAwait(true);
-                ContentHashCoordinator.ApplyHashes(local.Entries, hashResult.Hashes);
-                if (hashResult.FailedPaths.Count > 0)
-                {
-                    throw new InvalidOperationException(
-                        $"{hashResult.FailedPaths.Count} 个文件内容校验失败，未覆盖旧基线");
-                }
-            }
+            throw new InvalidOperationException(
+                "同步后 Git 历史未对齐：只有一端存在 .git 工作树仓库");
         }
 
-        _state.CreateSnapshot(
-            ws.Id,
-            local.Entries.Values.ToList(),
-            purpose: "baseline",
-            mode: CurrentMode.ToString().ToLowerInvariant(),
-            direction: "merge",
-            engine: "mutagen",
-            status: "success",
-            note: "after-sync/local");
-        _state.PruneSnapshots(ws.Id);
+        if (!probe.Local.IsRepository)
+        {
+            return;
+        }
+
+        if (probe.Local.HasHead != probe.Remote.HasHead ||
+            (probe.Local.HasHead &&
+             (!string.Equals(probe.Local.Head, probe.Remote.Head,
+                 StringComparison.OrdinalIgnoreCase) ||
+              !string.Equals(probe.Local.Branch, probe.Remote.Branch,
+                  StringComparison.Ordinal))))
+        {
+            throw new InvalidOperationException(
+                $"同步后 Git 历史仍未对齐：本地 {probe.Local.Branch}@{ShortGit(probe.Local.Head)}，" +
+                $"远端 {probe.Remote.Branch}@{ShortGit(probe.Remote.Head)}；未写入共同基线");
+        }
     }
+
+    private static string ShortGit(string value) =>
+        string.IsNullOrWhiteSpace(value)
+            ? "无提交"
+            : value.Length <= 12 ? value : value[..12];
+
+    private void SaveEndpointFingerprints(
+        IReadOnlyDictionary<string, Entry> local,
+        IReadOnlyDictionary<string, Entry> remote,
+        Workspace ws)
+    {
+        try
+        {
+            _state.SaveEndpointFingerprints(ws.Id, Endpoint.Local, local);
+            _state.SaveEndpointFingerprints(ws.Id, Endpoint.Remote, remote);
+        }
+        catch (Exception ex)
+        {
+            // 指纹缓存只是性能优化，不能让已经完成的差异扫描失败。
+            StatusMessage += $"；指纹缓存未更新：{ex.Message}";
+        }
+    }
+
+    private sealed record SyncVerificationOutcome(string Message, string Details);
 
     [RelayCommand(CanExecute = nameof(CanBootstrap))]
     private async Task BootstrapAsync()
@@ -2012,14 +2262,15 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         try
         {
             var result = await new BootstrapService()
-                .PullAsync(ws, progress).ConfigureAwait(true);
+                .PullAsync(ws, progress, _state).ConfigureAwait(true);
 
             if (result.Success)
             {
                 StatusMessage =
-                    $"首包完成：{result.FileCount} 文件 / " +
+                    $"首包完成：普通文件 {result.FileCount} 个 / " +
                     $"{ChangeRowViewModel.FormatBytes(result.TotalBytes)} / " +
-                    $"{result.Elapsed.TotalSeconds:N1}s";
+                    $"{result.Elapsed.TotalSeconds:N1}s" +
+                    (result.GitHistoryIncluded ? "；Git 完整历史已核验" : "");
 
                 if (result.Warnings is { Count: > 0 })
                 {
@@ -2204,7 +2455,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             $"将把本地同步目录的全部内容上传到远端，并覆盖远端同路径文件。\n\n" +
             $"本地：{ws.LocalPath}\n" +
             $"远端：{ws.SshHost}:{ws.RemotePath}\n\n" +
-            "远端独有文件不会被删除。是否继续？",
+            "远端独有的普通文件也会先移入回收站；.git 历史不会按文件删除。是否继续？",
             "确认首包上传",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning,
@@ -2229,14 +2480,15 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         try
         {
             var result = await new BootstrapService()
-                .PushAsync(ws, progress).ConfigureAwait(true);
+                .PushAsync(ws, progress, _state).ConfigureAwait(true);
 
             if (result.Success)
             {
                 StatusMessage =
-                    $"首包上传完成：{result.FileCount} 文件 / " +
+                    $"首包上传完成：普通文件 {result.FileCount} 个 / " +
                     $"{ChangeRowViewModel.FormatBytes(result.TotalBytes)} / " +
-                    $"{result.Elapsed.TotalSeconds:N1}s";
+                    $"{result.Elapsed.TotalSeconds:N1}s" +
+                    (result.GitHistoryIncluded ? "；Git 完整历史已核验" : "");
                 _state.AppendHistory(ws.Id, "BootstrapUpload", "OK", StatusMessage);
             }
             else

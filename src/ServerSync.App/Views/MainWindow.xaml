@@ -544,7 +544,7 @@
                 <TextBox Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2"
                          Margin="0,8,0,0"
                          Text="{Binding RemoteSessionIdEditor, UpdateSourceTrigger=PropertyChanged}"
-                         ToolTip="远端 tmux 会话名；留空时使用工作区名称" />
+                         ToolTip="远端 tmux 会话名；留空时按主机和同步目录自动隔离" />
 
                 <TextBlock Grid.Row="3" Grid.Column="0" Text="Claude 会话 ID"
                            Margin="0,8,0,0" VerticalAlignment="Center" />
@@ -600,7 +600,7 @@
                     <TextBlock FontSize="11" Foreground="{StaticResource TextMuted}"
                                Margin="0,4,0,0">
                       <Run Text="模式 " /><Run Text="{Binding Options.WorkMode, Mode=OneWay}" />
-                      <Run Text="　tmux 会话 " /><Run Text="{Binding RemoteSessionId, Mode=OneWay}" />
+                      <Run Text="　tmux 会话 " /><Run Text="{Binding EffectiveRemoteSessionId, Mode=OneWay}" />
                       <Run Text="　Claude ID " /><Run Text="{Binding ClaudeSessionId, Mode=OneWay}" />
                     </TextBlock>
                   </StackPanel>
@@ -804,9 +804,10 @@
               <CheckBox Margin="0,4,0,4"
                         IsChecked="{Binding UseTrash, Mode=TwoWay}"
                         Content="删除进回收站（关闭则直接删除，不推荐）" />
-              <CheckBox Margin="0,4,0,8"
-                        IsChecked="{Binding ConvertLineEndings, Mode=TwoWay}"
-                        Content="文本行尾自动转换（CRLF/LF）—— 修跨端 &quot;内容相同但冲突&quot; 问题" />
+              <TextBlock Margin="0,4,0,8"
+                         TextWrapping="Wrap"
+                         Foreground="{StaticResource TextMuted}"
+                         Text="文本内容校验会将 CRLF 与 LF 视为一致（仅影响比较，不改写两端文件）" />
               <Button Content="保存设置" Command="{Binding DataContext.SaveSettingsCommand,
                       RelativeSource={RelativeSource AncestorType=Window}}"
                       HorizontalAlignment="Right" Margin="0,8,0,0" />

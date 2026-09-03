@@ -155,6 +155,11 @@ public class RemoteScannerTests
         cmd.Should().Contain("'it'\\''s.txt'");
         cmd.Should().Contain("sha256sum");
         cmd.Should().Contain("shasum");
+        cmd.Should().Contain("sed -e 's/\\r$//'");
+        cmd.Should().Contain("for p in");
+        cmd.Should().Contain("status=0");
+        cmd.Should().Contain("No such file");
+        cmd.Should().Contain("exit \"$status\"");
     }
 
     [Fact]
@@ -164,6 +169,25 @@ public class RemoteScannerTests
 
         cmd.Should().Contain("'node_modules'");
         cmd.Should().Contain("'dist'");
+    }
+
+    [Fact]
+    public void BuildFindCommand_DoesNotPruneGitMetadata()
+    {
+        var cmd = RemoteScanner.BuildFindCommand("/x", [".git", "node_modules"]);
+
+        cmd.Should().NotContain("-name '.git'");
+        cmd.Should().Contain("-name 'node_modules'");
+    }
+
+    [Fact]
+    public void BuildFindCommand_CanPruneGitMetadataForWorktreeScan()
+    {
+        var cmd = RemoteScanner.BuildFindCommand(
+            "/x", ["node_modules"], includeGitMetadata: false);
+
+        cmd.Should().Contain("-name '.git'");
+        cmd.Should().Contain("-name 'node_modules'");
     }
 
     [Fact]
@@ -302,6 +326,33 @@ public class LocalScannerTests : IDisposable
 
         result.Entries.Should().ContainKey(".env");
         result.Entries.Should().ContainKey(".gitignore");
+    }
+
+    [Fact]
+    public void Scan_IncludesGitMetadata()
+    {
+        Write(".git/HEAD", "ref: refs/heads/main");
+        Write(".git/refs/heads/main", "abcdef");
+
+        var result = _scanner.Scan(_root);
+
+        result.Entries.Should().ContainKey(".git");
+        result.Entries.Should().ContainKey(".git/HEAD");
+        result.Entries.Should().ContainKey(".git/refs/heads/main");
+    }
+
+    [Fact]
+    public void Scan_CanLeaveGitMetadataToHistoryBridge()
+    {
+        Write(".git/HEAD", "ref: refs/heads/main");
+        Write("src/main.cs", "class Main {}");
+
+        var result = _scanner.Scan(_root, includeGitMetadata: false);
+
+        result.Entries.Should().ContainKey("src/main.cs");
+        result.Entries.Keys.Should().NotContain(path =>
+            path.Equals(".git", StringComparison.Ordinal) ||
+            path.StartsWith(".git/", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -612,13 +663,37 @@ public class TtmuxLauncherTests
     }
 
     [Fact]
-    public void BuildRemoteCommand_FallsBackToWorkspaceNameForSession()
+    public void BuildRemoteCommand_UsesPathScopedSessionWhenRemoteSessionIsBlank()
     {
         var ws = Ws();
         ws.RemoteSessionId = "";
 
-        // 未指定会话 ID 时用工作区名，且需净化为合法 tmux 名
-        TtmuxLauncher.BuildRemoteCommand(ws).Should().Contain("my-project");
+        // 未指定会话 ID 时按主机和远端目录生成合法且稳定的 tmux 名。
+        var sessionId = ws.EffectiveRemoteSessionId;
+        sessionId.Should().StartWith("serversync-example-host-my-project-");
+        TtmuxLauncher.BuildRemoteCommand(ws).Should().Contain(sessionId);
+    }
+
+    [Fact]
+    public void EffectiveRemoteSessionId_IsolatedByRemotePath()
+    {
+        var first = Ws();
+        first.RemoteSessionId = "";
+        var second = Ws();
+        second.RemoteSessionId = "";
+        second.RemotePath = "/opt/ws/example-project";
+
+        first.EffectiveRemoteSessionId.Should().NotBe(second.EffectiveRemoteSessionId);
+    }
+
+    [Fact]
+    public void EffectiveRemoteSessionId_TreatsLegacyHostNameAsAutomatic()
+    {
+        var ws = Ws();
+        ws.SshHost = "managed-example";
+        ws.RemoteSessionId = "managed-example";
+
+        ws.EffectiveRemoteSessionId.Should().StartWith("serversync-managed-example-my-project-");
     }
 
     [Theory]

@@ -1,4 +1,5 @@
 using FluentAssertions;
+using Microsoft.Data.Sqlite;
 using ServerSync.Core.Models;
 using ServerSync.Core.Observability;
 using Xunit;
@@ -171,6 +172,125 @@ public class StateStoreTests : IDisposable
     [Fact]
     public void Snapshot_EmptyWorkspaceReturnsNull() =>
         _store.GetLatestSnapshot(Guid.NewGuid()).Should().BeNull();
+
+    [Fact]
+    public void EndpointFingerprints_SaveLoadAndDropChangedMetadata()
+    {
+        var original = F("a.txt") with { Hash = [1, 2, 3] };
+
+        _store.SaveEndpointFingerprints(
+            _ws,
+            Endpoint.Local,
+            new Dictionary<string, Entry>(StringComparer.Ordinal)
+            {
+                [original.Path] = original,
+            });
+
+        _store.LoadEndpointFingerprints(_ws, Endpoint.Local)["a.txt"].Hash
+            .Should().Equal([1, 2, 3]);
+
+        // 元数据改变且这次没有新哈希时，旧内容身份不可继续复用。
+        _store.SaveEndpointFingerprints(
+            _ws,
+            Endpoint.Local,
+            new Dictionary<string, Entry>(StringComparer.Ordinal)
+            {
+                [original.Path] = original with
+                {
+                    MtimeMs = original.MtimeMs + 1,
+                    Hash = null,
+                },
+            });
+
+        _store.LoadEndpointFingerprints(_ws, Endpoint.Local).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void EndpointFingerprints_ClearRemovesBothEndpoints()
+    {
+        var entries = new Dictionary<string, Entry>(StringComparer.Ordinal)
+        {
+            ["a.txt"] = F("a.txt") with { Hash = [4, 5, 6] },
+        };
+        _store.SaveEndpointFingerprints(_ws, Endpoint.Local, entries);
+        _store.SaveEndpointFingerprints(_ws, Endpoint.Remote, entries);
+
+        _store.ClearEndpointFingerprints(_ws);
+
+        _store.LoadEndpointFingerprints(_ws, Endpoint.Local).Should().BeEmpty();
+        _store.LoadEndpointFingerprints(_ws, Endpoint.Remote).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void ContentHashFormatMigration_ClearsOldHashesOnlyOnce()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"sstest-migration-{Guid.NewGuid():N}.db");
+        var workspaceId = Guid.NewGuid();
+        long snapshotId;
+
+        try
+        {
+            using (var first = new StateStore(path))
+            {
+                snapshotId = first.CreateSnapshot(
+                    workspaceId,
+                    [F("a.txt") with { Hash = [1, 2, 3] }]);
+                first.SaveEndpointFingerprints(
+                    workspaceId,
+                    Endpoint.Local,
+                    new Dictionary<string, Entry>(StringComparer.Ordinal)
+                    {
+                        ["a.txt"] = F("a.txt") with { Hash = [1, 2, 3] },
+                    });
+            }
+
+            // 模拟升级前的数据库版本，验证版本切换会清理旧哈希。
+            using (var connection = new SqliteConnection($"Data Source={path}"))
+            {
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText =
+                    "UPDATE state_metadata SET value = 'raw-bytes-v0' " +
+                    "WHERE key = 'content_hash_format';";
+                command.ExecuteNonQuery();
+            }
+
+            using (var second = new StateStore(path))
+            {
+                second.LoadSnapshotEntries(snapshotId)[0].Hash.Should().BeNull();
+                second.LoadEndpointFingerprints(workspaceId, Endpoint.Local)
+                    .Should().BeEmpty();
+
+                second.SaveEndpointFingerprints(
+                    workspaceId,
+                    Endpoint.Local,
+                    new Dictionary<string, Entry>(StringComparer.Ordinal)
+                    {
+                        ["a.txt"] = F("a.txt") with { Hash = [4, 5, 6] },
+                    });
+            }
+
+            using (var third = new StateStore(path))
+            {
+                third.LoadEndpointFingerprints(workspaceId, Endpoint.Local)["a.txt"]
+                    .Hash.Should().Equal([4, 5, 6]);
+            }
+        }
+        finally
+        {
+            foreach (var suffix in new[] { "", "-wal", "-shm" })
+            {
+                try
+                {
+                    File.Delete(path + suffix);
+                }
+                catch
+                {
+                    // 测试清理失败不影响断言结果。
+                }
+            }
+        }
+    }
 
     // ---------- 回收站 ----------
 

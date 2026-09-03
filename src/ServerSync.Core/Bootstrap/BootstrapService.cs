@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text;
+using ServerSync.Core.Git;
 using ServerSync.Core.Models;
 using ServerSync.Core.Observability;
 using ServerSync.Core.Platform;
@@ -65,6 +66,9 @@ public sealed record BootstrapResult(
     string? Error = null,
     List<string>? Warnings = null)
 {
+    /// <summary>首包是否同时复核了两端完整 Git 历史。</summary>
+    public bool GitHistoryIncluded { get; init; }
+
     public static BootstrapResult Fail(string error, TimeSpan elapsed) =>
         new(false, ArchiveFormat.Auto, 0, 0, 0, elapsed, error);
 }
@@ -116,7 +120,11 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
             var scanner = new RemoteScanner(_runner);
             var capsTask = scanner.ProbeAsync(ws.SshHost, ws.RemotePath, ct: ct);
             var remoteTask = scanner.ScanAsync(
-                ws.SshHost, ws.RemotePath, ws.ExcludeRules, ct: ct);
+                ws.SshHost,
+                ws.RemotePath,
+                ws.ExcludeRules,
+                ct: ct,
+                includeGitMetadata: false);
 
             var caps = await capsTask.ConfigureAwait(false);
             var remote = await remoteTask.ConfigureAwait(false);
@@ -149,6 +157,32 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
                 format = ArchiveFormat.TarGz;
             }
 
+            // 首包下载是一次完整落位：远端没有的普通文件也要从本地移走，
+            // 否则旧版本会残留并在后续扫描中再次显示为差异。.git 由 Git
+            // 历史通道保留，不在这里删除，避免误丢本地提交对象。
+            var localBefore = await Task.Run(
+                () => new LocalScanner().Scan(
+                    ws.LocalPath,
+                    ws.ExcludeRules,
+                    ct: ct,
+                    includeGitMetadata: false),
+                ct).ConfigureAwait(false);
+            var localCleanup = BuildTargetCleanupChanges(
+                localBefore.Entries,
+                remote.Entries,
+                ChangeFlow.RemoteToLocal);
+            if (localCleanup.Count > 0)
+            {
+                Report(progress, BootstrapPhase.Restoring,
+                    $"移出本地多余内容（{localCleanup.Count} 项）…");
+                var removed = await ApplyBootstrapCleanupAsync(
+                    ws, localCleanup, store, sshPath: null, ct).ConfigureAwait(false);
+                if (removed > 0)
+                {
+                    warnings.Add($"首包下载前已将 {removed} 个本地多余条目移入回收站");
+                }
+            }
+
             Directory.CreateDirectory(ws.LocalPath);
             // 临时目录放在 target 内部 → 同卷 → MoveContentsUp 的 rename 是原子的
             var tmp = Path.Combine(ws.LocalPath, $".serversync-tmp-{Guid.NewGuid():N}");
@@ -177,39 +211,26 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
                         throw new BootstrapException("FORMAT", $"暂不支持：{format}");
                 }
 
-                // 校验：文件数差异超 5% 视为异常
-                Report(progress, BootstrapPhase.Verifying, "校验文件数量…");
-                var actualFiles = Directory.EnumerateFiles(tmp, "*", SearchOption.AllDirectories).Count();
-                if (Math.Abs(actualFiles - fileCount) > Math.Max(5, fileCount * 0.05))
+                // 校验：只比较可在 Windows 工作树落位的实体文件，软链按既有
+                // 约定告警而不把整包误判为失败。
+                Report(progress, BootstrapPhase.Verifying, "校验解压结果…");
+                var extracted = new LocalScanner().Scan(
+                    tmp,
+                    null,
+                    ct: ct,
+                    includeGitMetadata: false);
+                var expectedFiles = remote.Entries.Values.Count(e =>
+                    !e.IsDir && !e.IsSymlink);
+                if (Math.Abs(extracted.FileCount - expectedFiles) >
+                    Math.Max(5, expectedFiles * 0.05))
                 {
                     throw new BootstrapException("COUNT_MISMATCH",
-                        $"解压结果不符：期望 {fileCount} 文件，实际 {actualFiles}");
+                        $"解压结果不符：期望 {expectedFiles} 文件，实际 {extracted.FileCount}");
                 }
 
-                // 写基线快照（成功才写；失败路径不写，下次仍是首包状态）
-                Report(progress, BootstrapPhase.Committing, "写基线快照并落位…");
-                var scanned = await Task.Run(
-                    () => new LocalScanner().Scan(tmp, null, ct: ct), ct).ConfigureAwait(false);
-
-                var stateStore = store ?? new StateStore(StateStore.DefaultPath);
-                try
-                {
-                    stateStore.CreateSnapshot(
-                        ws.Id, scanned.Entries.Values.ToList(),
-                        purpose: "baseline",
-                        mode: ws.Options.WorkMode.ToString().ToLowerInvariant(),
-                        status: "success",
-                        note: $"bootstrap/{format}");
-                }
-                finally
-                {
-                    if (store is null)
-                    {
-                        stateStore.Dispose();
-                    }
-                }
-
-                // 原子落位
+                // 先落位，再扫描真实目标。此前在 MoveContentsUp 之前写基线，
+                // 一旦落位覆盖/合并失败，基线就会与本地目录不一致。
+                Report(progress, BootstrapPhase.Committing, "落位并复核目标目录…");
                 MoveContentsUp(tmp, ws.LocalPath);
 
                 // manifest 不进入用户目录
@@ -219,10 +240,43 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
                     File.Delete(manifestPath);
                 }
 
+                var scanned = await Task.Run(
+                    () => new LocalScanner().Scan(
+                        ws.LocalPath,
+                        ws.ExcludeRules,
+                        ct: ct,
+                        includeGitMetadata: false),
+                    ct).ConfigureAwait(false);
+                VerifyEntries(
+                    remote.Entries,
+                    scanned.Entries,
+                    "下载后本地目录");
+                var gitHistoryIncluded = await VerifyGitMetadataAsync(
+                    ws, sourceIsRemote: true, ct).ConfigureAwait(false);
+
+                // 普通同步清单不包含 .git；基线也必须使用同一套规则，
+                // 否则下一次扫描会把完整 Git 历史误报成删除差异。
+                var baseline = await Task.Run(
+                    () => new LocalScanner().Scan(
+                        ws.LocalPath,
+                        ws.ExcludeRules,
+                        ct: ct,
+                        includeGitMetadata: false),
+                    ct).ConfigureAwait(false);
+                CreateBaseline(
+                    ws,
+                    baseline,
+                    store,
+                    $"bootstrap/{format}");
+
                 sw.Stop();
                 return new BootstrapResult(
-                    true, format, fileCount, dirCount, totalBytes, sw.Elapsed,
-                    Warnings: warnings);
+                    true, format, scanned.FileCount, scanned.DirCount,
+                    scanned.TotalBytes, sw.Elapsed,
+                    Warnings: warnings)
+                {
+                    GitHistoryIncluded = gitHistoryIncluded,
+                };
             }
             finally
             {
@@ -325,7 +379,11 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
 
         Report(progress, BootstrapPhase.Extracting, "统计解压结果…", completedItems: 1, totalItems: 1);
 
-        var scanned = new LocalScanner().Scan(tmp, null, ct: ct);
+        var scanned = new LocalScanner().Scan(
+            tmp,
+            null,
+            ct: ct,
+            includeGitMetadata: false);
         return (scanned.FileCount, scanned.DirCount, scanned.TotalBytes);
     }
 
@@ -357,10 +415,12 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
 
             var remotePack = packer == "zip"
                 ? $"cd {RemoteScanner.ShellQuote(ws.RemotePath)} && " +
-                  $"{packer} -q -r {RemoteScanner.ShellQuote(remoteArchive)} . && " +
+                  $"{packer} -q -r {RemoteScanner.ShellQuote(remoteArchive)} . " +
+                  $"{BuildZipExcludeArguments(ws)} && " +
                   $"stat -c %s {RemoteScanner.ShellQuote(remoteArchive)}"
                 : $"cd {RemoteScanner.ShellQuote(ws.RemotePath)} && " +
-                  $"{packer} a -tzip -mx=1 -bso0 {RemoteScanner.ShellQuote(remoteArchive)} . && " +
+                  $"{packer} a -tzip -mx=1 -bso0 {RemoteScanner.ShellQuote(remoteArchive)} . " +
+                  $"{BuildSevenZipExcludeArguments(ws)} && " +
                   $"stat -c %s {RemoteScanner.ShellQuote(remoteArchive)}";
 
             var pack = await _runner.RunAsync(
@@ -474,12 +534,17 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
         CancellationToken ct = default)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        var warnings = new List<string>();
 
         try
         {
             Report(progress, BootstrapPhase.Packing, "扫描本地…");
             var local = await Task.Run(
-                () => new LocalScanner().Scan(ws.LocalPath, ws.ExcludeRules, ct: ct),
+                () => new LocalScanner().Scan(
+                    ws.LocalPath,
+                    ws.ExcludeRules,
+                    ct: ct,
+                    includeGitMetadata: false),
                 ct).ConfigureAwait(false);
 
             if (local.IsEmpty)
@@ -489,6 +554,35 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
 
             var ssh = ToolLocator.FindSsh() ?? throw new BootstrapException("NO_SSH", "未找到 ssh.exe");
             var tar = ToolLocator.FindTar() ?? throw new BootstrapException("NO_TAR", "未找到本地 tar.exe");
+
+            // 首包上传也必须是完整落位：远端多出来的普通文件先移入回收站，
+            // 否则远端旧版本会一直存在。Git 元数据不在这里删除，由历史通道
+            // 保留提交对象和分支。
+            Report(progress, BootstrapPhase.Probing, "探测远端目标目录…");
+            var remote = await new RemoteScanner(_runner)
+                .ScanAsync(
+                    ws.SshHost,
+                    ws.RemotePath,
+                    ws.ExcludeRules,
+                    ssh,
+                    ct,
+                    includeGitMetadata: false)
+                .ConfigureAwait(false);
+            var remoteCleanup = BuildTargetCleanupChanges(
+                remote.Entries,
+                local.Entries,
+                ChangeFlow.LocalToRemote);
+            if (remoteCleanup.Count > 0)
+            {
+                Report(progress, BootstrapPhase.Restoring,
+                    $"移出远端多余内容（{remoteCleanup.Count} 项）…");
+                var removed = await ApplyBootstrapCleanupAsync(
+                    ws, remoteCleanup, store, ssh, ct).ConfigureAwait(false);
+                if (removed > 0)
+                {
+                    warnings.Add($"首包上传前已将 {removed} 个远端多余条目移入回收站");
+                }
+            }
 
             Report(progress, BootstrapPhase.Transferring, "流式上传（tar | ssh tar）…");
 
@@ -553,30 +647,48 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
                     $"远端解压失败：{sshErrorText}");
             }
 
-            Report(progress, BootstrapPhase.Committing, "写基线快照…");
+            Report(progress, BootstrapPhase.Verifying, "复核两端目录…");
+            var localAfter = await Task.Run(
+                () => new LocalScanner().Scan(
+                    ws.LocalPath,
+                    ws.ExcludeRules,
+                    ct: ct,
+                    includeGitMetadata: false),
+                ct).ConfigureAwait(false);
+            var remoteAfter = await new RemoteScanner(_runner)
+                .ScanAsync(
+                    ws.SshHost,
+                    ws.RemotePath,
+                    ws.ExcludeRules,
+                    ssh,
+                    ct,
+                    includeGitMetadata: false)
+                .ConfigureAwait(false);
+            VerifyEntries(
+                localAfter.Entries,
+                remoteAfter.Entries,
+                "上传后远端目录");
+            var gitHistoryIncluded = await VerifyGitMetadataAsync(
+                ws, sourceIsRemote: false, ct).ConfigureAwait(false);
 
-            var stateStore = store ?? new StateStore(StateStore.DefaultPath);
-            try
-            {
-                stateStore.CreateSnapshot(
-                    ws.Id, local.Entries.Values.ToList(),
-                    purpose: "baseline",
-                    mode: ws.Options.WorkMode.ToString().ToLowerInvariant(),
-                    status: "success",
-                    note: "bootstrap/upload");
-            }
-            finally
-            {
-                if (store is null)
-                {
-                    stateStore.Dispose();
-                }
-            }
+            // 只有实际复核通过后才写共同基线，并且与普通扫描一样排除 .git。
+            Report(progress, BootstrapPhase.Committing, "写入已复核的共同基线…");
+            var baseline = await Task.Run(
+                () => new LocalScanner().Scan(
+                    ws.LocalPath,
+                    ws.ExcludeRules,
+                    ct: ct,
+                    includeGitMetadata: false),
+                ct).ConfigureAwait(false);
+            CreateBaseline(ws, baseline, store, "bootstrap/upload");
 
             sw.Stop();
             return new BootstrapResult(
-                true, ArchiveFormat.TarGz, local.FileCount, local.DirCount,
-                local.TotalBytes, sw.Elapsed);
+                true, ArchiveFormat.TarGz, localAfter.FileCount, localAfter.DirCount,
+                localAfter.TotalBytes, sw.Elapsed, Warnings: warnings)
+            {
+                GitHistoryIncluded = gitHistoryIncluded,
+            };
         }
         catch (Exception ex)
         {
@@ -584,6 +696,208 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
             return BootstrapResult.Fail(ex.Message, sw.Elapsed);
         }
     }
+
+    private async Task<int> ApplyBootstrapCleanupAsync(
+        Workspace workspace,
+        IReadOnlyList<FileChange> changes,
+        StateStore? store,
+        string? sshPath,
+        CancellationToken ct)
+    {
+        if (changes.Count == 0)
+        {
+            return 0;
+        }
+
+        var stateStore = store ?? new StateStore(StateStore.DefaultPath);
+        try
+        {
+            return await new SyncDeletionExecutor(_runner)
+                .ApplyAsync(
+                    workspace,
+                    Guid.NewGuid(),
+                    changes,
+                    stateStore,
+                    sshPath,
+                    ct)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            if (store is null)
+            {
+                stateStore.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// 生成首包前目标端的清理计划。只处理普通工作树内容，.git 由
+    /// GitHistoryBridge 管理，不能用文件级删除破坏历史。
+    /// </summary>
+    internal static List<FileChange> BuildTargetCleanupChanges(
+        IReadOnlyDictionary<string, Entry> target,
+        IReadOnlyDictionary<string, Entry> source,
+        ChangeFlow flow)
+    {
+        return target.Values
+            .Where(entry => !IsGitMetadataPath(entry.Path))
+            .Where(entry => !source.TryGetValue(entry.Path, out var sourceEntry) ||
+                            sourceEntry.IsDir != entry.IsDir ||
+                            sourceEntry.IsSymlink != entry.IsSymlink)
+            .Select(entry => new FileChange(
+                Kind: ChangeKind.Delete,
+                Flow: flow,
+                Path: entry.Path,
+                IsDir: entry.IsDir,
+                SourceBytes: entry.Size,
+                SourceMtime: DateTimeOffset.FromUnixTimeMilliseconds(entry.MtimeMs)))
+            .ToList();
+    }
+
+    /// <summary>
+    /// 复核只比较路径、类型和文件长度；mtime 不参与，因为首包格式可能
+    /// 需要还原时间，且时间本身不代表内容。符号链接按 Windows 端既有
+    /// “不跟随、不落位”约定从复核集合中排除。
+    /// </summary>
+    private static void VerifyEntries(
+        IReadOnlyDictionary<string, Entry> expected,
+        IReadOnlyDictionary<string, Entry> actual,
+        string targetLabel)
+    {
+        var expectedFiles = expected.Values
+            .Where(entry => !entry.IsSymlink)
+            .ToDictionary(entry => entry.Path, StringComparer.Ordinal);
+        var actualFiles = actual.Values
+            .Where(entry => !entry.IsSymlink)
+            .ToDictionary(entry => entry.Path, StringComparer.Ordinal);
+
+        var missing = expectedFiles.Keys
+            .Except(actualFiles.Keys, StringComparer.Ordinal)
+            .OrderBy(path => path, StringComparer.Ordinal)
+            .Take(5)
+            .ToList();
+        var extra = actualFiles.Keys
+            .Except(expectedFiles.Keys, StringComparer.Ordinal)
+            .OrderBy(path => path, StringComparer.Ordinal)
+            .Take(5)
+            .ToList();
+        var mismatched = expectedFiles.Keys
+            .Intersect(actualFiles.Keys, StringComparer.Ordinal)
+            .Where(path => expectedFiles[path].IsDir != actualFiles[path].IsDir ||
+                           expectedFiles[path].Size != actualFiles[path].Size)
+            .OrderBy(path => path, StringComparer.Ordinal)
+            .Take(5)
+            .ToList();
+
+        if (missing.Count == 0 && extra.Count == 0 && mismatched.Count == 0)
+        {
+            return;
+        }
+
+        var detail = new List<string>();
+        if (missing.Count > 0)
+        {
+            detail.Add($"缺少：{string.Join(", ", missing)}");
+        }
+
+        if (extra.Count > 0)
+        {
+            detail.Add($"多出：{string.Join(", ", extra)}");
+        }
+
+        if (mismatched.Count > 0)
+        {
+            detail.Add($"类型或大小不一致：{string.Join(", ", mismatched)}");
+        }
+
+        throw new BootstrapException(
+            "VERIFY",
+            $"{targetLabel}复核失败（期望 {expectedFiles.Count} 项，实际 {actualFiles.Count} 项）：" +
+            string.Join("；", detail));
+    }
+
+    private static void CreateBaseline(
+        Workspace workspace,
+        LocalScanResult baseline,
+        StateStore? store,
+        string note)
+    {
+        if (!baseline.RootExists)
+        {
+            throw new BootstrapException("BASELINE", "本地同步目录不存在，无法写入共同基线");
+        }
+
+        if (baseline.Skipped.Count > 0 || baseline.Invalid.Count > 0)
+        {
+            throw new BootstrapException(
+                "BASELINE",
+                $"本地基线不完整：{baseline.Skipped.Count} 个条目无法读取，" +
+                $"{baseline.Invalid.Count} 个路径非法");
+        }
+
+        var stateStore = store ?? new StateStore(StateStore.DefaultPath);
+        try
+        {
+            stateStore.CreateSnapshot(
+                workspace.Id,
+                baseline.Entries.Values.ToList(),
+                purpose: "baseline",
+                mode: workspace.Options.WorkMode.ToString().ToLowerInvariant(),
+                status: "success",
+                note: note);
+        }
+        finally
+        {
+            if (store is null)
+            {
+                stateStore.Dispose();
+            }
+        }
+    }
+
+    private async Task<bool> VerifyGitMetadataAsync(
+        Workspace workspace,
+        bool sourceIsRemote,
+        CancellationToken ct)
+    {
+        var probe = await new GitHistoryBridge(_runner)
+            .InspectAsync(workspace, ct)
+            .ConfigureAwait(false);
+
+        if (probe.Local.IsRepository != probe.Remote.IsRepository)
+        {
+            throw new BootstrapException(
+                "GIT_VERIFY",
+                "首包已完成普通文件落位，但 .git 没有在两端同时建立；" +
+                "不会写入共同基线，请检查首包包内容和远端 git 环境");
+        }
+
+        if (!probe.Local.IsRepository)
+        {
+            return false;
+        }
+
+        if (!probe.Local.HasHead || !probe.Remote.HasHead ||
+            !string.Equals(probe.Local.Head, probe.Remote.Head,
+                StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(probe.Local.Branch, probe.Remote.Branch,
+                StringComparison.Ordinal))
+        {
+            var source = sourceIsRemote ? probe.Remote : probe.Local;
+            var target = sourceIsRemote ? probe.Local : probe.Remote;
+            throw new BootstrapException(
+                "GIT_VERIFY",
+                $"首包后的 Git 历史未对齐：源端 {source.Branch}@{source.Head}，" +
+                $"目标端 {target.Branch}@{target.Head}");
+        }
+
+        return true;
+    }
+
+    private static bool IsGitMetadataPath(string path) =>
+        path.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWith(".git/", StringComparison.OrdinalIgnoreCase);
 
     // ================================================================
     //  原子落位与还原（契约静态方法，测试直接覆盖）
@@ -604,6 +918,13 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
 
             if (Directory.Exists(entry))
             {
+                // 首包重做时可能发生文件↔目录类型互换；先移除目标端
+                // 冲突类型，避免 Directory.Move/File.Move 直接失败。
+                if (File.Exists(dest))
+                {
+                    File.Delete(dest);
+                }
+
                 if (Directory.Exists(dest))
                 {
                     MoveContentsUp(entry, dest);   // 递归合并
@@ -616,6 +937,11 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
             }
             else
             {
+                if (Directory.Exists(dest))
+                {
+                    Directory.Delete(dest, recursive: true);
+                }
+
                 if (File.Exists(dest))
                 {
                     File.Delete(dest);
@@ -696,7 +1022,12 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
         Workspace ws, string ssh, CancellationToken ct)
     {
         var scan = await new RemoteScanner().ScanAsync(
-            ws.SshHost, ws.RemotePath, ws.ExcludeRules, ssh, ct).ConfigureAwait(false);
+            ws.SshHost,
+            ws.RemotePath,
+            ws.ExcludeRules,
+            ssh,
+            ct,
+            includeGitMetadata: false).ConfigureAwait(false);
 
         return Manifest.From(
             scan.Entries.Values, ws.RemotePath, "zip", "remote-scan",
@@ -704,11 +1035,28 @@ public sealed class BootstrapService(ProcessRunner? runner = null)
     }
 
     private static string BuildTarExcludes(Workspace ws) =>
-        string.Join(' ', ws.ExcludeRules
-            .Concat(Workspace.BuiltInExcludes)
-            .Where(r => !string.IsNullOrWhiteSpace(r))
-            .Distinct(StringComparer.Ordinal)
+        string.Join(' ', Workspace.BuildEffectiveExcludeRules(ws.ExcludeRules)
             .Select(r => $"--exclude={RemoteScanner.ShellQuote(r)}"));
+
+    /// <summary>构造 zip 的排除参数，保持首包与清单扫描使用同一套规则。</summary>
+    private static string BuildZipExcludeArguments(Workspace ws)
+    {
+        var patterns = BuildArchiveExcludePatterns(ws);
+        return patterns.Count == 0
+            ? string.Empty
+            : $"-x {string.Join(' ', patterns.Select(RemoteScanner.ShellQuote))}";
+    }
+
+    /// <summary>构造 7z 的递归排除参数，保持首包与清单扫描使用同一套规则。</summary>
+    private static string BuildSevenZipExcludeArguments(Workspace ws) =>
+        string.Join(' ', BuildArchiveExcludePatterns(ws)
+            .Select(pattern => $"-xr!{RemoteScanner.ShellQuote(pattern)}"));
+
+    private static List<string> BuildArchiveExcludePatterns(Workspace ws) =>
+        Workspace.BuildEffectiveExcludeRules(ws.ExcludeRules)
+            .SelectMany(rule => new[] { rule, $"{rule}/*", $"*/{rule}", $"*/{rule}/*" })
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
 
     private static string QuoteWin(string path) => "\"" + path + "\"";
 

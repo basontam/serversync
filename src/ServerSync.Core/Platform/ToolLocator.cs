@@ -90,9 +90,20 @@ public static class ToolLocator
                 }
 
                 // 三位数 → major.minor；两位数 → 0.X
-                var v = digits.Length >= 3
-                    ? new Version(digits[0] - '0', int.Parse(digits[1..]))
-                    : new Version(0, int.Parse(digits));
+                var major = digits.Length >= 3 ? digits[0] - '0' : 0;
+                var minorText = digits.Length >= 3 ? digits[1..] : digits;
+                if (!int.TryParse(
+                        minorText,
+                        System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out var minor))
+                {
+                    // 根目录下可能存在名字很长的 ttmux-v* 目录；不能让
+                    // 版本探测因 int 溢出中断应用启动或测试。
+                    continue;
+                }
+
+                var v = new Version(major, minor);
 
                 if (v > result.version)
                 {
@@ -120,6 +131,35 @@ public static class ToolLocator
 
         candidates.AddRange(FromPath("ssh.exe"));
         candidates.Add(@"C:\Program Files\Git\usr\bin\ssh.exe");
+
+        return candidates.FirstOrDefault(IsUsable);
+    }
+
+    /// <summary>Git：Git 历史交接需要本地 Git，而不是文件级复制 .git。</summary>
+    public static string? FindGit()
+    {
+        var candidates = new List<string>();
+        candidates.AddRange(FromPath("git.exe"));
+        candidates.Add(@"C:\Program Files\Git\cmd\git.exe");
+        candidates.Add(@"C:\Program Files\Git\bin\git.exe");
+
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        candidates.Add(Path.Combine(local, "Programs", "Git", "cmd", "git.exe"));
+
+        return candidates.FirstOrDefault(IsUsable);
+    }
+
+    /// <summary>scp：用于传输 Git bundle，保留完整对象库和引用。</summary>
+    public static string? FindScp()
+    {
+        var win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var candidates = new List<string>
+        {
+            Path.Combine(win, "System32", "OpenSSH", "scp.exe"),
+        };
+
+        candidates.AddRange(FromPath("scp.exe"));
+        candidates.Add(@"C:\Program Files\Git\usr\bin\scp.exe");
 
         return candidates.FirstOrDefault(IsUsable);
     }

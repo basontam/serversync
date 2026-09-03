@@ -742,9 +742,10 @@ internal static class Program
             Console.WriteLine();
             Console.WriteLine($"成功   : {result.Success}");
             Console.WriteLine($"格式   : {result.Format}");
-            Console.WriteLine($"文件   : {result.FileCount:N0}");
+            Console.WriteLine($"普通文件: {result.FileCount:N0}");
             Console.WriteLine($"目录   : {result.DirCount:N0}");
             Console.WriteLine($"总字节 : {result.TotalBytes:N0}");
+            Console.WriteLine($"Git历史: {(result.GitHistoryIncluded ? "已核验" : "未检测到仓库")}");
             Console.WriteLine($"耗时   : {result.Elapsed.TotalSeconds:N1} s");
 
             if (result.Error is not null)
