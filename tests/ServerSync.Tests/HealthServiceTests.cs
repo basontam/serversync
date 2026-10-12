@@ -13,6 +13,22 @@ namespace ServerSync.Tests;
 /// </summary>
 public class HealthServiceTests
 {
+    [Fact]
+    public void ConnectionCheckKey_TracksConnectionTargetNotSessionOrLocalPath()
+    {
+        var ws = new Workspace { Name = "测试", SshHost = "server", LocalPath = "local", RemotePath = "/project" };
+        var key = SavedConnectionCheck.EndpointKey(ws);
+        ws.LocalPath = "other-local";
+        ws.ClaudeSessionId = "other-session";
+        ws.RemoteSessionId = "other-tmux";
+        SavedConnectionCheck.EndpointKey(ws).Should().Be(key);
+        ws.RemotePath = "/other-project";
+        SavedConnectionCheck.EndpointKey(ws).Should().NotBe(key);
+        ws.RemotePath = "/project";
+        ws.SshHost = "other-server";
+        SavedConnectionCheck.EndpointKey(ws).Should().NotBe(key);
+    }
+
     // ---------- ClaudeAuthSummary：对齐原版三态 ----------
 
     [Theory]

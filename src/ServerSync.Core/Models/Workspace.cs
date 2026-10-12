@@ -7,6 +7,12 @@ public sealed class SyncOptions
 
     public ArchiveFormat FirstSyncFormat { get; set; } = ArchiveFormat.Auto;
 
+    /// <summary>下载完整后自动解压；关闭时 tar.gz 边下边解。</summary>
+    public bool DownloadBeforeExtract { get; set; } = true;
+
+    /// <summary>完整包可选 SCP；默认 SSH 直接写入文件，避免 SFTP 开销。</summary>
+    public bool UseScpDownload { get; set; }
+
     // ---- 删除保护 ----
     public bool UseTrash { get; set; } = true;
 
@@ -82,6 +88,31 @@ public sealed class Workspace
 
     /// <summary>Claude Code 对话会话 ID；为空时启动新会话。</summary>
     public string ClaudeSessionId { get; set; } = string.Empty;
+
+    /// <summary>各会话已由用户确认的同步目录，不根据会话摘要或文件名猜测。</summary>
+    public Dictionary<string, ClaudeSessionSyncPaths> ClaudeSessionPaths { get; set; } = [];
+
+    public void RememberClaudeSessionPaths()
+    {
+        if (string.IsNullOrWhiteSpace(ClaudeSessionId) || string.IsNullOrWhiteSpace(LocalPath) ||
+            string.IsNullOrWhiteSpace(RemotePath)) { return; }
+        ClaudeSessionPaths[ClaudeSessionId.Trim().ToLowerInvariant()] = new(
+            SshHost, LocalPath, RemotePath, RemoteRootPath, RemoteSessionId, ClaudeWorkingDir);
+    }
+
+    public bool RestoreClaudeSessionPaths(string sessionId)
+    {
+        var id = sessionId.Trim();
+        if (!ClaudeSessionPaths.TryGetValue(id.ToLowerInvariant(), out var paths) ||
+            !string.Equals(paths.SshHost, SshHost, StringComparison.OrdinalIgnoreCase)) { return false; }
+        ClaudeSessionId = id;
+        LocalPath = paths.LocalPath;
+        RemotePath = paths.RemotePath;
+        RemoteRootPath = paths.RemoteRootPath;
+        RemoteSessionId = paths.RemoteSessionId;
+        ClaudeWorkingDir = paths.ClaudeWorkingDir;
+        return true;
+    }
 
     /// <summary>
     /// Claude 工作的可选子目录名（相对 <see cref="RemotePath"/>）。
@@ -196,6 +227,9 @@ public sealed class Workspace
         ".serversync-manifest.jsonl",
     ];
 }
+
+public sealed record ClaudeSessionSyncPaths(string SshHost, string LocalPath, string RemotePath,
+    string RemoteRootPath, string RemoteSessionId, string ClaudeWorkingDir);
 
 public sealed class AppConfig
 {

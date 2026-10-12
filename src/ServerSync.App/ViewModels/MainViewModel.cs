@@ -192,6 +192,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private bool _isRefreshingWorkspaceItem;
     private bool _isRefreshingRemoteSubdirs;
     private ulong _engineExcludedConflictCount;
+    private string? _displayedHealthKey;
+    private bool _isRefreshingClaudeSelection;
 
     public MainViewModel()
     {
@@ -200,8 +202,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _state = new StateStore(StateStore.DefaultPath);
         _sshEnv = SshConfigReader.Inspect();
 
+        var configuredTtmuxPath = _repo.Config.TtmuxPath;
         MutagenPath = ToolLocator.FindMutagen();
-        TtmuxPath = ToolLocator.FindTtmux();
+        TtmuxPathEditor = configuredTtmuxPath ?? string.Empty;
+        TtmuxPath = ToolLocator.FindTtmux(configuredTtmuxPath);
 
         if (MutagenPath is not null)
         {
@@ -226,7 +230,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     public string? MutagenPath { get; }
 
-    public string? TtmuxPath { get; }
+    [ObservableProperty]
+    private string? _ttmuxPath;
+
+    [ObservableProperty]
+    private string _ttmuxPathEditor = string.Empty;
 
     public SshEnvironment SshEnv => _sshEnv;
 
@@ -259,12 +267,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             Blockers.Add("未找到 ssh.exe");
         }
 
-        // agent 仅在私钥带 passphrase 时才必需
-        if (_sshEnv.NeedsAgent && !_sshEnv.AgentRunning)
-        {
-            Blockers.Add("ssh-agent 未运行，且私钥带 passphrase");
-        }
-
         HasBlockers = Blockers.Count > 0;
         EnvironmentSummary = HasBlockers
             ? $"{Blockers.Count} 项待处理"
@@ -277,6 +279,45 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     [ObservableProperty]
     private string _connectionLabel = "未检查";
+
+    [ObservableProperty]
+    private string _connectionCheckedAtText = string.Empty;
+
+    private void DisplayConnectionCheck(string key, SavedConnectionCheck check, bool historical)
+    {
+        _displayedHealthKey = key;
+        HealthItems.Clear();
+        foreach (var item in check.Health.Items)
+        {
+            HealthItems.Add(item);
+        }
+
+        ConnectionLabel = (historical ? "上次" : "") + check.Health.Label;
+        ConnectionCheckedAtText = $"检查于 {check.CheckedAt.LocalDateTime:MM-dd HH:mm:ss}";
+        RemoteDirectoryMissing = check.Health.SshOk && !check.Health.RemoteDirectoryExists;
+    }
+
+    private void RestoreConnectionCheck()
+    {
+        var key = SelectedWorkspace is { } ws ? SavedConnectionCheck.EndpointKey(ws) : null;
+        if (key is not null && key == _displayedHealthKey)
+        {
+            return;
+        }
+
+        var saved = key is null ? null : _state.GetConnectionCheck(key);
+        if (saved is not null)
+        {
+            DisplayConnectionCheck(key!, saved, historical: true);
+            return;
+        }
+
+        _displayedHealthKey = key;
+        HealthItems.Clear();
+        ConnectionLabel = "未检查";
+        ConnectionCheckedAtText = string.Empty;
+        RemoteDirectoryMissing = false;
+    }
 
     [ObservableProperty]
     private bool _isChecking;
@@ -309,10 +350,30 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private bool _isRefreshingClaudeSessions;
 
     [ObservableProperty]
+    private bool _needsSessionDirectoryConfirmation;
+
+    [ObservableProperty]
+    private string _sessionDirectoryHint = "可直接启动/恢复 Claude，无需设置同步目录；需要同步时再保存目录，已使用过的会话会自动恢复";
+
+    public bool CanSelectClaudeSession => !IsBusy;
+
+    partial void OnNeedsSessionDirectoryConfirmationChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanCheckConnection));
+        OnPropertyChanged(nameof(CanOperate));
+        OnPropertyChanged(nameof(CanBootstrap));
+        OnPropertyChanged(nameof(CanScan));
+        RefreshCommands();
+    }
+
+    [ObservableProperty]
     private bool _isDetectingRemoteRoot;
 
     /// <summary>连接体检只依赖 SSH 和远端 Claude，不应被 Mutagen 状态阻塞。</summary>
     public bool CanCheckConnection =>
+        CanBrowseRemoteDirectory && !NeedsSessionDirectoryConfirmation;
+
+    public bool CanBrowseRemoteDirectory =>
         SelectedWorkspace is not null && !IsBusy && !IsChecking &&
         !IsCreatingRemoteDirectory && !IsDetectingRemoteRoot;
 
@@ -336,12 +397,13 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// 不允许再启动第二组远端操作，避免 ssh.exe 竞争和远端容器瞬时负载升高。
     /// </summary>
     public bool CanScan =>
-        SelectedWorkspace is not null && !IsBusy && !IsChecking &&
+        SelectedWorkspace is not null && !IsBusy && !IsChecking && !NeedsSessionDirectoryConfirmation &&
         !IsRefreshingClaudeSessions && !IsDetectingRemoteRoot &&
         !IsCreatingRemoteDirectory && !IsScanningRemote && !IsCreatingSubdir;
 
     partial void OnIsCheckingChanged(bool value)
     {
+        OnPropertyChanged(nameof(CanBrowseRemoteDirectory));
         OnPropertyChanged(nameof(CanCheckConnection));
         OnPropertyChanged(nameof(CanCreateRemoteDirectory));
         OnPropertyChanged(nameof(CanRefreshClaudeSessions));
@@ -350,6 +412,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     partial void OnIsCreatingRemoteDirectoryChanged(bool value)
     {
+        OnPropertyChanged(nameof(CanBrowseRemoteDirectory));
         OnPropertyChanged(nameof(CanCheckConnection));
         OnPropertyChanged(nameof(CanCreateRemoteDirectory));
         OnPropertyChanged(nameof(CanScan));
@@ -363,6 +426,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     partial void OnIsDetectingRemoteRootChanged(bool value)
     {
+        OnPropertyChanged(nameof(CanBrowseRemoteDirectory));
         OnPropertyChanged(nameof(CanDetectRemoteRoot));
         OnPropertyChanged(nameof(CanCheckConnection));
         OnPropertyChanged(nameof(CanCreateRemoteDirectory));
@@ -371,9 +435,46 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     partial void OnSelectedClaudeSessionChanged(ClaudeSessionInfo? value)
     {
-        if (value is not null)
+        if (value is not null && !_isRefreshingClaudeSelection && SelectedWorkspace is { } ws)
         {
+            ws.RememberClaudeSessionPaths();
             ClaudeSessionIdEditor = value.Id;
+            var oldLocal = ws.LocalPath;
+            var oldRemote = ws.RemotePath;
+            if (ws.RestoreClaudeSessionPaths(value.Id))
+            {
+                if (!string.Equals(oldLocal, ws.LocalPath, StringComparison.OrdinalIgnoreCase) || oldRemote != ws.RemotePath)
+                {
+                    _state.ClearEndpointFingerprints(ws.Id);
+                    _state.InvalidateSnapshotsForPathChange(ws.Id);
+                }
+                _repo.Upsert(ws);
+                RefreshWorkspaceItem(ws);
+                LocalPathEditor = ws.LocalPath;
+                RemotePathEditor = ws.RemotePath;
+                RemoteScanRoot = ws.RemoteRootPath;
+                RemoteSessionIdEditor = ws.RemoteSessionId;
+                NeedsSessionDirectoryConfirmation = false;
+                SessionDirectoryHint = "已自动恢复此会话上次保存的同步目录；手动修改后点击“保存同步路径”更新记忆";
+                RestoreConnectionCheck();
+            }
+            else
+            {
+                // 新会话不能悄悄沿用另一个会话的目录；保存确认后才允许同步。
+                LocalPathEditor = string.Empty;
+                RemotePathEditor = string.Empty;
+                RemoteSessionIdEditor = string.Empty;
+                NeedsSessionDirectoryConfirmation = true;
+                SessionDirectoryHint = "可直接启动/恢复此会话；如需同步，请选择本地和远端目录，再点击“保存同步路径”";
+                HealthItems.Clear();
+                _displayedHealthKey = null;
+                ConnectionLabel = "同步目录待配置（不影响启动会话）";
+                ConnectionCheckedAtText = string.Empty;
+                RemoteDirectoryMissing = false;
+            }
+
+            ClearPlan();
+            StatusMessage = SessionDirectoryHint;
         }
     }
 
@@ -388,27 +489,36 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         IsChecking = true;
-        ConnectionLabel = "检查中…";
+        // 检查使用不可变的目标副本，避免等待期间切换工作区或路径后串台。
+        var target = new Workspace
+        {
+            Id = ws.Id, Name = ws.Name, SshHost = ws.SshHost,
+            SshUser = ws.SshUser, SshPort = ws.SshPort,
+            LocalPath = ws.LocalPath, RemotePath = ws.RemotePath,
+            ClaudeWorkingDir = ws.ClaudeWorkingDir, ClaudeCommand = ws.ClaudeCommand,
+        };
+        var key = SavedConnectionCheck.EndpointKey(target);
+        ConnectionLabel = HealthItems.Count > 0 ? "复查中…" : "检查中…";
 
         try
         {
             var health = await new HealthService()
-                .CheckAsync(ws).ConfigureAwait(true);
-
-            HealthItems.Clear();
-            foreach (var item in health.Items)
-            {
-                HealthItems.Add(item);
-            }
-
-            ConnectionLabel = health.Label;
-            RemoteDirectoryMissing = health.SshOk && !health.RemoteDirectoryExists;
+                .CheckAsync(target).ConfigureAwait(true);
+            var check = new SavedConnectionCheck(DateTimeOffset.UtcNow, health);
+            _state.SaveConnectionCheck(key, check);
 
             _state.AppendHistory(
                 ws.Id, "Check Status",
                 health.SshOk ? "Success" : "Failed",
                 string.Join("\n", health.Items.Select(i => $"{i.Name}: {i.Detail}")));
             LoadHistoryRows();
+
+            if (NeedsSessionDirectoryConfirmation || SelectedWorkspace is not { } current || SavedConnectionCheck.EndpointKey(current) != key)
+            {
+                return;
+            }
+
+            DisplayConnectionCheck(key, check, historical: false);
 
             // 对齐原版：健康时顺带提示哪个账号 / 哪个目录，需关注时列问题清单
             StatusMessage = health.Health == ConnectionHealth.Healthy
@@ -422,6 +532,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
         catch (Exception ex)
         {
+            if (NeedsSessionDirectoryConfirmation || SelectedWorkspace is not { } current || SavedConnectionCheck.EndpointKey(current) != key)
+            {
+                return;
+            }
+
             ConnectionLabel = "检查失败";
             RemoteDirectoryMissing = false;
             StatusMessage = $"体检失败：{ex.Message}";
@@ -539,6 +654,61 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
+    /// <summary>选择本机 ttmux.exe；只修改编辑框，保存后才应用。</summary>
+    [RelayCommand]
+    private void ChooseTtmuxPath()
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "选择 ttmux.exe",
+            Filter = "ttmux.exe|ttmux.exe|可执行文件 (*.exe)|*.exe|所有文件 (*.*)|*.*",
+            CheckFileExists = true,
+            CheckPathExists = true,
+            Multiselect = false,
+        };
+
+        if (File.Exists(TtmuxPathEditor))
+        {
+            dialog.FileName = TtmuxPathEditor;
+        }
+
+        if (dialog.ShowDialog() == true)
+        {
+            TtmuxPathEditor = dialog.FileName;
+            StatusMessage = "ttmux 路径已选择，请点击“保存 ttmux 路径”应用";
+        }
+    }
+
+    /// <summary>保存全局（当前 Windows 用户）使用的本机 ttmux 路径。</summary>
+    [RelayCommand]
+    private void SaveTtmuxPath()
+    {
+        var input = TtmuxPathEditor.Trim();
+        if (input.Length == 0)
+        {
+            _repo.SaveSettings(config => config.TtmuxPath = null);
+            TtmuxPath = ToolLocator.FindTtmux();
+            RefreshEnvironmentStatus();
+            StatusMessage = TtmuxPath is null
+                ? "已恢复自动探测，但仍未找到 ttmux.exe"
+                : $"已恢复自动探测：{TtmuxPath}";
+            return;
+        }
+
+        var resolved = ToolLocator.ResolveConfiguredTtmuxPath(input);
+        if (resolved is null)
+        {
+            StatusMessage = "ttmux 路径无效：请选择存在的 ttmux.exe，或输入包含 ttmux.exe 的目录；清空后可恢复自动探测";
+            return;
+        }
+
+        _repo.SaveSettings(config => config.TtmuxPath = resolved);
+        TtmuxPathEditor = resolved;
+        TtmuxPath = resolved;
+        RefreshEnvironmentStatus();
+        StatusMessage = $"ttmux 路径已保存：{resolved}";
+    }
+
     /// <summary>保存同步页和工作区页共用的路径、tmux 名称及 Claude 会话 ID。</summary>
     [RelayCommand]
     private void ApplyWorkspaceSettings()
@@ -606,16 +776,23 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         var syncPathsChanged =
             !string.Equals(ws.LocalPath, localFullPath, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(ws.RemotePath, remote, StringComparison.Ordinal);
+        ws.RememberClaudeSessionPaths();
         ws.LocalPath = localFullPath;
         ws.RemotePath = remote;
         ws.RemoteRootPath = remoteRoot;
         ws.ClaudeWorkingDir = string.Empty;
         ws.RemoteSessionId = RemoteSessionIdEditor.Trim();
         ws.ClaudeSessionId = ClaudeSessionIdEditor.Trim();
+        ws.RememberClaudeSessionPaths();
+        NeedsSessionDirectoryConfirmation = false;
+        SessionDirectoryHint = string.IsNullOrWhiteSpace(ws.ClaudeSessionId)
+            ? "当前目录已保存；选择历史会话后可保存独立的目录组合"
+            : "已记住此会话的同步目录；下次切回时自动恢复";
 
         if (syncPathsChanged)
         {
             _state.ClearEndpointFingerprints(ws.Id);
+            _state.InvalidateSnapshotsForPathChange(ws.Id);
         }
 
         _repo.Upsert(ws);
@@ -629,9 +806,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         RemoteScanRoot = ws.RemoteRootPath;
         RemoteSubdirs.Clear();
         SelectedRemoteSubdir = null;
-        HealthItems.Clear();
-        ConnectionLabel = "未检查";
-        RemoteDirectoryMissing = false;
+        RestoreConnectionCheck();
         ClearPlan();
         return true;
     }
@@ -702,9 +877,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 if (replaceLegacyDefault)
                 {
                     RemotePathEditor = workspace.RemotePath;
-                    HealthItems.Clear();
-                    ConnectionLabel = "未检查";
-                    RemoteDirectoryMissing = false;
+                    RestoreConnectionCheck();
                     ClearPlan();
                 }
 
@@ -768,16 +941,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>重新查询当前工作区容器内的 Claude 历史会话。</summary>
     [RelayCommand]
-    private Task RefreshClaudeSessionsAsync() =>
-        RefreshClaudeSessionsCoreAsync(
-            autoSelectLatest: false,
-            showError: true,
-            preferDirectoryMatch: true);
+    private Task RefreshClaudeSessionsAsync() => RefreshClaudeSessionsCoreAsync(showError: true);
 
-    private async Task RefreshClaudeSessionsCoreAsync(
-        bool autoSelectLatest,
-        bool showError,
-        bool preferDirectoryMatch = false)
+    private async Task RefreshClaudeSessionsCoreAsync(bool showError)
     {
         if (SelectedWorkspace is not { } ws)
         {
@@ -800,68 +966,32 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 return;
             }
 
+            _isRefreshingClaudeSelection = true;
             ClaudeSessions.Clear();
             foreach (var session in sessions)
             {
                 ClaudeSessions.Add(session);
             }
 
-            var configuredId = string.IsNullOrWhiteSpace(ws.ClaudeSessionId)
-                ? ClaudeSessionIdEditor.Trim()
-                : ws.ClaudeSessionId.Trim();
+            var configuredId = ClaudeSessionIdEditor.Trim();
             var configuredSession = sessions.FirstOrDefault(
                 s => string.Equals(s.Id, configuredId, StringComparison.OrdinalIgnoreCase));
-            var directoryMatch = ClaudeSessionService.FindBestMatch(
-                sessions, ws.EffectiveClaudePath);
-
-            var selected = preferDirectoryMatch && directoryMatch is not null
-                ? directoryMatch
-                : configuredSession ?? directoryMatch;
-
-            if (autoSelectLatest && string.IsNullOrWhiteSpace(configuredId) &&
-                sessions.Count > 0)
-            {
-                selected = sessions[0];
-            }
-
+            // 刷新只保留已选 ID，不根据同步目录或“最近会话”猜测用户要恢复谁。
+            var selected = configuredSession;
             SelectedClaudeSession = selected;
+            _isRefreshingClaudeSelection = false;
             if (selected is not null)
             {
                 ClaudeSessionIdEditor = selected.Id;
             }
 
-            var selectedByDirectory = selected is not null && directoryMatch is not null &&
-                string.Equals(selected.Id, directoryMatch.Id, StringComparison.OrdinalIgnoreCase);
-            var selectedLatest = selected is not null && sessions.Count > 0 &&
-                string.Equals(selected.Id, sessions[0].Id, StringComparison.OrdinalIgnoreCase) &&
-                autoSelectLatest && string.IsNullOrWhiteSpace(configuredId);
-
-            if ((selectedByDirectory && preferDirectoryMatch || selectedLatest) &&
-                selected is not null &&
-                !string.Equals(ws.ClaudeSessionId, selected.Id, StringComparison.OrdinalIgnoreCase))
-            {
-                ws.ClaudeSessionId = selected.Id;
-                _repo.Upsert(ws);
-                RefreshWorkspaceItem(ws);
-                OnPropertyChanged(nameof(SelectedWorkspace));
-                StatusMessage = selectedByDirectory
-                    ? $"已按远端工作目录关联 Claude 会话：{selected.SummaryText}"
-                    : $"已更新 Claude 会话 ID：{selected.Id}";
-            }
-            else if (showError && sessions.Count == 0)
+            if (showError && sessions.Count == 0)
             {
                 StatusMessage = "容器内未发现 Claude 历史会话，可手动填写会话 ID";
             }
-            else if (!showError && preferDirectoryMatch && sessions.Count > 0 &&
-                     directoryMatch is null)
-            {
-                StatusMessage = "已刷新 Claude 会话；远端未记录与当前目录完全匹配的路径，请手动选择";
-            }
             else if (showError)
             {
-                StatusMessage = directoryMatch is null
-                    ? $"已发现 {sessions.Count} 个 Claude 历史会话；当前目录没有明确匹配项"
-                    : $"已发现 {sessions.Count} 个 Claude 历史会话，已关联当前目录会话";
+                StatusMessage = $"已发现 {sessions.Count} 个 Claude 历史会话；可直接选择并恢复，同步目录可稍后配置";
             }
         }
         catch (OperationCanceledException)
@@ -877,6 +1007,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
         finally
         {
+            _isRefreshingClaudeSelection = false;
             if (ReferenceEquals(_claudeSessionProbeCts, probeCts))
             {
                 _claudeSessionProbeCts = null;
@@ -1087,18 +1218,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _repo.Upsert(ws);
         RefreshWorkspaceItem(ws);
         OnPropertyChanged(nameof(SelectedWorkspace));
-        HealthItems.Clear();
-        ConnectionLabel = "未检查";
-        RemoteDirectoryMissing = false;
+        RestoreConnectionCheck();
         ClearPlan();
         StatusMessage = $"远端目录已设为 {ws.RemotePath}，同步页已联动并保存";
 
-        // 目录变化后重新拉取会话元数据；只有 cwd 精确匹配时才自动绑定，
-        // 容器统一记录为 /workspace 时保留列表供用户手动选择。
-        _ = RefreshClaudeSessionsCoreAsync(
-            autoSelectLatest: false,
-            showError: false,
-            preferDirectoryMatch: true);
+        // 目录变化后刷新会话元数据，但不替换用户选择的会话。
+        _ = RefreshClaudeSessionsCoreAsync(showError: false);
     }
 
     private static Workspace WorkspaceAtPath(Workspace source, string remotePath) => new()
@@ -1139,16 +1264,20 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         if (value is not null)
         {
+            var remembered = value.ClaudeSessionPaths.Count;
+            value.RememberClaudeSessionPaths();
+            if (value.ClaudeSessionPaths.Count != remembered) { _repo.Upsert(value); }
             _repo.Select(value.Id);
             CurrentMode = value.Options.WorkMode;
         }
 
         RefreshWorkspaceEditors(value);
+        NeedsSessionDirectoryConfirmation = false;
+        SessionDirectoryHint = "可直接启动/恢复 Claude，无需设置同步目录；需要同步时再保存目录，已使用过的会话会自动恢复";
         ClearPlan();
-        HealthItems.Clear();
-        ConnectionLabel = "未检查";
-        RemoteDirectoryMissing = false;
+        RestoreConnectionCheck();
         OnPropertyChanged(nameof(CanOperate));
+        OnPropertyChanged(nameof(CanBrowseRemoteDirectory));
         OnPropertyChanged(nameof(CanCheckConnection));
         OnPropertyChanged(nameof(CanCreateRemoteDirectory));
         OnPropertyChanged(nameof(Settings));   // 设置页重新读取新工作区的 Options
@@ -1162,10 +1291,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             // 只有 managed-example 的 Claude 在受控容器里，切换到其它主机不假设其安装了 Claude。
             if (WorkspacePathMigration.IsManagedHost(value.SshHost))
             {
-                _ = RefreshClaudeSessionsCoreAsync(
-                    autoSelectLatest: false,
-                    showError: false,
-                    preferDirectoryMatch: true);
+                _ = RefreshClaudeSessionsCoreAsync(showError: false);
             }
         }
     }
@@ -1216,10 +1342,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     public bool IsManualLike => CurrentMode != WorkMode.Realtime;
 
-    public bool CanOperate => IsEngineReady && SelectedWorkspace is not null && !IsBusy;
+    public bool CanOperate => IsEngineReady && SelectedWorkspace is not null && !IsBusy && !NeedsSessionDirectoryConfirmation;
 
     /// <summary>首包方向由用户明确选择，不要求 Mutagen 已安装或已启动。</summary>
-    public bool CanBootstrap => SelectedWorkspace is not null && !IsBusy;
+    public bool CanBootstrap => SelectedWorkspace is not null && !IsBusy && !NeedsSessionDirectoryConfirmation;
 
     // ---------- 忙碌状态 ----------
 
@@ -1228,6 +1354,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     partial void OnIsBusyChanged(bool value)
     {
+        OnPropertyChanged(nameof(CanBrowseRemoteDirectory));
+        OnPropertyChanged(nameof(CanSelectClaudeSession));
         OnPropertyChanged(nameof(CanOperate));
         OnPropertyChanged(nameof(CanBootstrap));
         OnPropertyChanged(nameof(CanCheckConnection));
@@ -1771,9 +1899,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 .ToList();
             var conflictChanges = ConflictResolutionPlanner.BuildChanges(
                 Conflicts.Select(row => row.Item));
-            var executionChanges = selectedChanges
-                .Concat(conflictChanges)
-                .ToList();
+            var executionChanges = MutagenConflictProjector.PrepareForExecution(
+                selectedChanges.Concat(conflictChanges), sessions);
             var hasDeletionPreparation = executionChanges.Any(c =>
                 c.Kind == ChangeKind.Delete || c.RequiresTargetReset);
 
@@ -1815,7 +1942,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
                 if (deleted > 0)
                 {
-                    StatusMessage = $"已落实 {deleted} 个删除项，继续同步…";
+                    StatusMessage = $"已完成 {deleted} 项删除或旧版本替换准备，继续同步…";
                 }
             }
 
@@ -2002,6 +2129,14 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                     if (session.HasConflicts)
                     {
                         issues.Add($"仍有 {session.ConflictCount} 项冲突");
+                        var paths = session.Conflicts?
+                            .Select(conflict => conflict.Root)
+                            .Where(path => !string.IsNullOrWhiteSpace(path))
+                            .Take(10).ToList();
+                        if (paths is { Count: > 0 })
+                        {
+                            issues.Add("冲突路径：" + string.Join("、", paths));
+                        }
                     }
 
                     if (session.IsHalted)
@@ -2254,7 +2389,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         var progress = new Progress<BootstrapProgress>(p =>
         {
-            IsProgressIndeterminate = false;
+            IsProgressIndeterminate = p.Phase == BootstrapPhase.Packing ||
+                                      (p.Phase == BootstrapPhase.Transferring && p.TotalBytes <= 0);
             ProgressValue = p.OverallFraction * 100;
             StatusMessage = $"{p.Phase}：{p.Message}";
         });
@@ -2281,12 +2417,14 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                     }
                 }
 
-                _state.AppendHistory(ws.Id, "Bootstrap", "OK", StatusMessage);
+                _state.AppendHistory(ws.Id, "Bootstrap", "OK", StatusMessage +
+                    (result.DiagnosticLogPath is null ? "" : $"\n诊断日志：{result.DiagnosticLogPath}"));
             }
             else
             {
                 StatusMessage = $"首包失败：{result.Error}";
-                _state.AppendHistory(ws.Id, "Bootstrap", "Failed", result.Error);
+                _state.AppendHistory(ws.Id, "Bootstrap", "Failed", result.Error +
+                    (result.DiagnosticLogPath is null ? "" : $"\n诊断日志：{result.DiagnosticLogPath}"));
             }
         }
         catch (BootstrapException ex)
@@ -2302,6 +2440,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             LoadHistoryRows();
             IsBusy = false;
+            IsProgressIndeterminate = false;
             ProgressValue = 0;
         }
     }
@@ -2325,30 +2464,27 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             SelectedWorkspace = workspace;
         }
 
-        if (!TryApplyWorkspaceSettings(out var settingsError))
-        {
-            StatusMessage = settingsError!;
-            return;
-        }
-
-        var hadClaudeSession = !string.IsNullOrWhiteSpace(ws.ClaudeSessionId);
-
+        var sessionId = ClaudeSessionIdEditor.Trim();
+        // 启动只读取会话选择；未保存的同步路径不参与校验或持久化。
+        var selectedSession = ClaudeSessions.FirstOrDefault(session =>
+            string.Equals(session.Id, sessionId, StringComparison.OrdinalIgnoreCase));
+        var launchWorkspace = TtmuxLauncher.PrepareClaudeLaunch(ws, sessionId, selectedSession);
+        var sessionTopic = selectedSession?.SummaryText;
         StatusMessage = "启动 ttmux…";
 
         var result = await new TtmuxLauncher(TtmuxPath)
-            .OpenClaudeAsync(ws).ConfigureAwait(true);
+            .OpenClaudeAsync(
+                launchWorkspace,
+                sessionTopic: sessionTopic,
+                localCwd: launchWorkspace.LocalPath).ConfigureAwait(true);
 
         StatusMessage = result.Success
             ? result.Message ?? $"已在 ttmux 打开 {result.WorkspaceName}"
             : $"启动失败：{result.Message}";
 
-        // 新会话启动后，Claude 写出首个 JSONL 文件需要一点时间；
-        // 没有手动指定 ID 时自动绑定最近会话，下一次可直接 --resume。
-        if (result.Success && !hadClaudeSession)
+        if (result.Success && sessionId.Length == 0)
         {
-            await Task.Delay(800).ConfigureAwait(true);
-            await RefreshClaudeSessionsCoreAsync(
-                autoSelectLatest: true, showError: false).ConfigureAwait(true);
+            StatusMessage += "；新会话生成历史记录后，可点击“刷新会话”选择；同步目录不会自动绑定";
         }
 
         _state.AppendHistory(

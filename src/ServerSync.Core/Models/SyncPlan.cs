@@ -28,7 +28,7 @@ public sealed record FileChange(
     public bool IsExcluded { get; set; }
 
     /// <summary>
-    /// 双端都相对共同基线修改且按最新 mtime 选定了源端。
+    /// 已确认传输方向，但引擎缺少共同基线或仍持有冲突。
     /// 执行前需要先移走目标端旧文件，再让同步引擎把源端内容补回，
     /// 否则 Mutagen 仍可能把它判为冲突。
     /// </summary>

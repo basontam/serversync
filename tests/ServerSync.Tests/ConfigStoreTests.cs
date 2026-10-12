@@ -56,6 +56,64 @@ public class ConfigStoreTests
     }
 
     [Fact]
+    public void ConfigStore_PersistsCustomTtmuxPath()
+    {
+        using var f = NewFixture();
+        var configuredPath = @"D:\tools\ttmux\ttmux.exe";
+
+        f.Config.Config.TtmuxPath = configuredPath;
+        f.Config.Save();
+
+        var loaded = new ConfigStore(f.Config.ConfigPath);
+        loaded.Config.TtmuxPath.Should().Be(configuredPath);
+    }
+
+    [Fact]
+    public void ConfigStore_PersistsDownloadBeforeExtractAndDefaultsToStoredDownload()
+    {
+        using var f = NewFixture();
+        new SyncOptions().DownloadBeforeExtract.Should().BeTrue();
+        new SyncOptions().UseScpDownload.Should().BeFalse();
+        var ws = new Workspace { Name = "测试", SshHost = "host", LocalPath = "local", RemotePath = "/remote" };
+        ws.Options.DownloadBeforeExtract = false;
+        ws.Options.UseScpDownload = true;
+        f.Repo.Upsert(ws);
+        var loaded = new ConfigStore(f.Config.ConfigPath);
+        loaded.Config.Workspaces.Single().Options.DownloadBeforeExtract.Should().BeFalse();
+        loaded.Config.Workspaces.Single().Options.UseScpDownload.Should().BeTrue();
+    }
+
+    [Fact]
+    public void SessionPaths_RememberBothSessionsAcrossRestartAndAllowOverrides()
+    {
+        using var f = NewFixture();
+        var ws = new Workspace { Name = "测试", SshHost = "host", LocalPath = "local-a", RemotePath = "/remote-a", ClaudeSessionId = "session-a" };
+        ws.RememberClaudeSessionPaths();
+        ws.ClaudeSessionId = "session-b";
+        ws.LocalPath = "local-b";
+        ws.RemotePath = "/remote-b";
+        ws.RemoteSessionId = "tmux-b";
+        ws.RememberClaudeSessionPaths();
+        f.Repo.Upsert(ws);
+
+        var restored = new ConfigStore(f.Config.ConfigPath).Config.Workspaces.Single();
+        restored.RestoreClaudeSessionPaths("SESSION-A").Should().BeTrue();
+        restored.LocalPath.Should().Be("local-a");
+        restored.RemotePath.Should().Be("/remote-a");
+        restored.LocalPath = "local-a-custom";
+        restored.RememberClaudeSessionPaths();
+        restored.RestoreClaudeSessionPaths("session-b").Should().BeTrue();
+        restored.LocalPath.Should().Be("local-b");
+        restored.RemoteSessionId.Should().Be("tmux-b");
+        restored.RestoreClaudeSessionPaths("session-a").Should().BeTrue();
+        restored.LocalPath.Should().Be("local-a-custom");
+        restored.RestoreClaudeSessionPaths("new-session").Should().BeFalse();
+        restored.LocalPath.Should().Be("local-a-custom");
+        restored.SshHost = "other-host";
+        restored.RestoreClaudeSessionPaths("session-b").Should().BeFalse();
+    }
+
+    [Fact]
     public void BuildDraftsFromSshConfig_DefaultPathStripsTrailingSlash()
     {
         using var f = NewFixture();

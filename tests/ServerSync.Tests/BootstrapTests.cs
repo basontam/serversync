@@ -158,6 +158,41 @@ public class BootstrapServiceTests : IDisposable
 
     // ---------- 首包判定 ----------
 
+    [Fact]
+    public void MoveContentsUp_MergesExistingNestedDirectories()
+    {
+        var source = Path.Combine(_root, "source");
+        var target = Path.Combine(_root, "target");
+        Directory.CreateDirectory(Path.Combine(source, "release", "nested"));
+        Directory.CreateDirectory(Path.Combine(target, "release", "nested"));
+        File.WriteAllText(Path.Combine(source, "release", "nested", "app.txt"), "新内容");
+        File.WriteAllText(Path.Combine(target, "release", "nested", "app.txt"), "旧内容");
+
+        BootstrapService.MoveContentsUp(source, target);
+
+        File.ReadAllText(Path.Combine(target, "release", "nested", "app.txt")).Should().Be("新内容");
+        Directory.Exists(source).Should().BeFalse();
+    }
+
+    [Fact]
+    public void MoveContentsUp_OverwritesReadOnlyFileAndRemovesReadOnlySourceDirectory()
+    {
+        var source = Path.Combine(_root, "source");
+        var target = Path.Combine(_root, "target");
+        Directory.CreateDirectory(source);
+        Directory.CreateDirectory(target);
+        var destination = Path.Combine(target, "app.txt");
+        File.WriteAllText(destination, "旧内容");
+        File.SetAttributes(destination, File.GetAttributes(destination) | FileAttributes.ReadOnly);
+        File.WriteAllText(Path.Combine(source, "app.txt"), "新内容");
+        File.SetAttributes(source, File.GetAttributes(source) | FileAttributes.ReadOnly);
+
+        BootstrapService.MoveContentsUp(source, target);
+
+        File.ReadAllText(destination).Should().Be("新内容");
+        Directory.Exists(source).Should().BeFalse();
+    }
+
     [Theory]
     [InlineData(false, false, false, true)]   // 目录不存在 → 需要
     [InlineData(true, true, false, true)]     // 存在但为空 → 需要

@@ -30,9 +30,10 @@ public static class ToolLocator
 
     public static string? FindTtmux(string? configuredPath = null)
     {
-        if (IsUsable(configuredPath))
+        var configured = ResolveConfiguredTtmuxPath(configuredPath);
+        if (configured is not null)
         {
-            return configuredPath;
+            return configured;
         }
 
         // 用户偏好把版本化解压目录放 D:\ttmux-vXXX\ttmux-win32-x64\
@@ -133,6 +134,33 @@ public static class ToolLocator
         candidates.Add(@"C:\Program Files\Git\usr\bin\ssh.exe");
 
         return candidates.FirstOrDefault(IsUsable);
+    }
+
+    /// <summary>
+    /// 解析用户配置的 ttmux 路径。既接受 ttmux.exe，也接受包含 ttmux.exe 的目录。
+    /// 空值或无效路径返回 null，由调用方决定是否回退到自动探测。
+    /// </summary>
+    public static string? ResolveConfiguredTtmuxPath(string? configuredPath)
+    {
+        if (string.IsNullOrWhiteSpace(configuredPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            var candidate = Path.GetFullPath(configuredPath.Trim().Trim('"'));
+            if (Directory.Exists(candidate))
+            {
+                candidate = Path.Combine(candidate, "ttmux.exe");
+            }
+
+            return IsUsable(candidate) ? candidate : null;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Git：Git 历史交接需要本地 Git，而不是文件级复制 .git。</summary>
@@ -241,8 +269,8 @@ public sealed record SshEnvironment(
     public string AgentAdvice => (AgentRunning, HasUnencryptedKey) switch
     {
         (true, _) => "运行中",
-        (false, true) => "未运行（私钥无 passphrase，不影响免密登录）",
-        (false, false) => "未运行，且私钥带 passphrase → 需启动 agent 才能免密登录",
+        (false, true) => "未运行（未加密私钥可直接使用）",
+        (false, false) => "未运行（如使用加密私钥，请启动并加载；最终以连接检查为准）",
     };
 }
 

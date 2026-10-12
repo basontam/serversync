@@ -16,6 +16,54 @@ public sealed class MutagenConflictProjectorTests
     private static Dictionary<string, Entry> Map(params Entry[] entries) =>
         entries.ToDictionary(entry => entry.Path, entry => entry, StringComparer.Ordinal);
 
+    [Theory]
+    [InlineData(ChangeFlow.LocalToRemote)]
+    [InlineData(ChangeFlow.RemoteToLocal)]
+    public void FirstSession_PreparesConfirmedModificationsWithoutChangingDirection(ChangeFlow flow)
+    {
+        var change = new FileChange(ChangeKind.Modify, flow, "a.txt", IsDir: false);
+        var result = MutagenConflictProjector.PrepareForExecution([change], []);
+
+        result.Single().RequiresTargetReset.Should().BeTrue();
+        result.Single().Flow.Should().Be(flow);
+        change.RequiresTargetReset.Should().BeFalse("不能改变界面保留的原计划");
+    }
+
+    [Fact]
+    public void ConflictAppearingAfterScan_PreparesOnlyAffectedSelectedModifications()
+    {
+        var changes = new[]
+        {
+            new FileChange(ChangeKind.Modify, ChangeFlow.RemoteToLocal, "deck/a.txt", false),
+            new FileChange(ChangeKind.Modify, ChangeFlow.LocalToRemote, "other.txt", false),
+            new FileChange(ChangeKind.Modify, ChangeFlow.RemoteToLocal, "deck/unselected.txt", false)
+                { IsExcluded = true },
+        };
+        var sessions = new[] { new MutagenSession
+        {
+            Conflicts = [new MutagenConflict { Root = "deck" }],
+        } };
+
+        var result = MutagenConflictProjector.PrepareForExecution(changes, sessions);
+
+        result[0].RequiresTargetReset.Should().BeTrue();
+        result[0].Flow.Should().Be(ChangeFlow.RemoteToLocal);
+        result[1].RequiresTargetReset.Should().BeFalse();
+        result[2].RequiresTargetReset.Should().BeFalse();
+    }
+
+    [Fact]
+    public void FirstSession_DoesNotTurnAddsOrDeletesIntoTargetResets()
+    {
+        var changes = new[]
+        {
+            new FileChange(ChangeKind.Add, ChangeFlow.RemoteToLocal, "new.txt", false),
+            new FileChange(ChangeKind.Delete, ChangeFlow.LocalToRemote, "old.txt", false),
+        };
+        MutagenConflictProjector.PrepareForExecution(changes, [])
+            .Should().Equal(changes);
+    }
+
     [Fact]
     public void ExistingEngineConflictReplacesGuessedChange()
     {

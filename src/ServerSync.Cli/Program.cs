@@ -58,8 +58,9 @@ internal static class Program
     {
         Console.WriteLine("=== ServerSync 环境体检 ===\n");
 
+        var config = new ServerSync.Core.Services.ConfigStore().Load();
         var mutagen = ToolLocator.FindMutagen();
-        var ttmux = ToolLocator.FindTtmux();
+        var ttmux = ToolLocator.FindTtmux(config.TtmuxPath);
         var ssh = ToolLocator.FindSsh();
         var tar = ToolLocator.FindTar();
         var rsync = ToolLocator.FindRsync();
@@ -112,10 +113,10 @@ internal static class Program
             blockers.Add("ssh 未找到");
         }
 
-        // ssh-agent 仅在私钥带 passphrase 时才必需
+        // ssh-agent 仅在私钥带 passphrase 时才可能必需；实际连接检查更可靠。
         if (sshEnv.NeedsAgent && !sshEnv.AgentRunning)
         {
-            blockers.Add("ssh-agent 未运行（私钥带 passphrase）");
+            Console.WriteLine("提示：ssh-agent 未运行；若 SSH 私钥带密码，请启动 agent 并用 ssh-add 加载，最终以连接检查为准。");
         }
 
         if (blockers.Count == 0)
@@ -531,7 +532,9 @@ internal static class Program
 
     private static async Task<int> TtmuxAsync(string[] args)
     {
-        var launcher = new TtmuxLauncher();
+        var configuredTtmuxPath = new ServerSync.Core.Services.ConfigStore()
+            .Load().TtmuxPath;
+        var launcher = new TtmuxLauncher(ToolLocator.FindTtmux(configuredTtmuxPath));
 
         Console.WriteLine($"ttmux 路径: {launcher.TtmuxPath ?? "未找到"}");
 

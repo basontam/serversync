@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using System.Text.Json;
 using ServerSync.Core.Models;
 
 namespace ServerSync.Core.Observability;
@@ -173,6 +174,12 @@ public sealed class StateStore : IDisposable
             occurred_at  INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_history_time ON history(occurred_at DESC);
+
+        CREATE TABLE IF NOT EXISTS connection_checks (
+            endpoint_key TEXT PRIMARY KEY,
+            checked_at   INTEGER NOT NULL,
+            health_json  TEXT NOT NULL
+        );
 
         CREATE TABLE IF NOT EXISTS state_metadata (
             key   TEXT PRIMARY KEY,
@@ -594,12 +601,12 @@ public sealed class StateStore : IDisposable
         cmd.CommandText = purpose is null
             ? """
               SELECT id, created_at, purpose, status, file_count, total_bytes, note
-              FROM snapshots WHERE workspace_id = $ws
+              FROM snapshots WHERE workspace_id = $ws AND status != 'path-changed'
               ORDER BY created_at DESC LIMIT 1;
               """
             : """
               SELECT id, created_at, purpose, status, file_count, total_bytes, note
-              FROM snapshots WHERE workspace_id = $ws AND purpose = $purpose
+              FROM snapshots WHERE workspace_id = $ws AND purpose = $purpose AND status != 'path-changed'
               ORDER BY created_at DESC LIMIT 1;
               """;
 
@@ -623,6 +630,15 @@ public sealed class StateStore : IDisposable
             rd.GetInt32(4),
             rd.GetInt64(5),
             rd.IsDBNull(6) ? null : rd.GetString(6));
+    }
+
+    /// <summary>路径变化后不使用旧项目的快照作为共同基线；历史及回滚条目仍保留。</summary>
+    public void InvalidateSnapshotsForPathChange(Guid workspaceId)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "UPDATE snapshots SET status = 'path-changed' WHERE workspace_id = $ws;";
+        cmd.Parameters.AddWithValue("$ws", workspaceId.ToString());
+        cmd.ExecuteNonQuery();
     }
 
     public List<SnapshotInfo> ListSnapshots(Guid workspaceId, int limit = 20)
@@ -809,6 +825,36 @@ public sealed class StateStore : IDisposable
     }
 
     // ---------- 历史 ----------
+
+    public void SaveConnectionCheck(string endpointKey, SavedConnectionCheck check)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = """
+        INSERT OR REPLACE INTO connection_checks(endpoint_key, checked_at, health_json)
+        VALUES ($key, $at, $health);
+        """;
+        cmd.Parameters.AddWithValue("$key", endpointKey);
+        cmd.Parameters.AddWithValue("$at", check.CheckedAt.ToUnixTimeMilliseconds());
+        // 登录命令原始输出可能含账号信息，只保存界面所需的摘要和检查项。
+        cmd.Parameters.AddWithValue("$health", JsonSerializer.Serialize(check.Health with { AuthOutput = "" }));
+        cmd.ExecuteNonQuery();
+    }
+
+    public SavedConnectionCheck? GetConnectionCheck(string endpointKey)
+    {
+        using var cmd = _conn.CreateCommand();
+        cmd.CommandText = "SELECT checked_at, health_json FROM connection_checks WHERE endpoint_key = $key;";
+        cmd.Parameters.AddWithValue("$key", endpointKey);
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read())
+        {
+            return null;
+        }
+
+        var health = JsonSerializer.Deserialize<WorkspaceHealth>(reader.GetString(1));
+        return health is null ? null : new SavedConnectionCheck(
+            DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(0)), health);
+    }
 
     public void AppendHistory(Guid? workspaceId, string action, string result, string? details = null)
     {

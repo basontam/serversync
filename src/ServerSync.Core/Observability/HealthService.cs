@@ -44,6 +44,20 @@ public sealed record WorkspaceHealth(
     };
 }
 
+/// <summary>检查结果按实际连接目标保存；会话切换和本地目录变化不使其失效。</summary>
+public sealed record SavedConnectionCheck(DateTimeOffset CheckedAt, WorkspaceHealth Health)
+{
+    public static string EndpointKey(Workspace ws) => JsonSerializer.Serialize(new
+    {
+        ws.Id,
+        Host = ws.SshHost.Trim(),
+        ws.SshUser,
+        ws.SshPort,
+        Directory = ws.EffectiveClaudePath.TrimEnd('/'),
+        Command = ws.ClaudeCommand.Trim(),
+    });
+}
+
 /// <summary>
 /// 工作区健康体检。命令与判定逻辑逐条对齐原版 ClaudeStatusService：
 ///   1. SSH 连通：ssh host "echo ok"（BatchMode）

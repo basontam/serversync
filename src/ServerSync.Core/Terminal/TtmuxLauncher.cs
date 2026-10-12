@@ -2,6 +2,7 @@ using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Security.Cryptography;
 using ServerSync.Core.Models;
 using ServerSync.Core.Platform;
 
@@ -96,12 +97,24 @@ public sealed class TtmuxPipeClient(string pipeName = "ttmux")
         var payload = JsonSerializer.Serialize(request, JsonOptions) + "\n";
         var bytes = Encoding.UTF8.GetBytes(payload);
 
-        await pipe.WriteAsync(bytes, linked.Token).ConfigureAwait(false);
-        await pipe.FlushAsync(linked.Token).ConfigureAwait(false);
+        string? line;
+        try
+        {
+            await pipe.WriteAsync(bytes, linked.Token).ConfigureAwait(false);
+            await pipe.FlushAsync(linked.Token).ConfigureAwait(false);
 
-        // 按行读取响应
-        using var reader = new StreamReader(pipe, Encoding.UTF8, false, 4096, leaveOpen: true);
-        var line = await reader.ReadLineAsync(linked.Token).ConfigureAwait(false);
+            // 按行读取响应，响应超时与连接超时都应给出可显示的错误。
+            using var reader = new StreamReader(pipe, Encoding.UTF8, false, 4096, leaveOpen: true);
+            line = await reader.ReadLineAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && timeoutCts.IsCancellationRequested)
+        {
+            throw new TtmuxException($"ttmux 接口 {method} 未在 {to.TotalSeconds:0.#}s 内响应；现有会话未被关闭");
+        }
+        catch (IOException ex)
+        {
+            throw new TtmuxException($"ttmux 接口 {method} 通信失败：{ex.Message}");
+        }
 
         if (string.IsNullOrWhiteSpace(line))
         {
@@ -156,35 +169,81 @@ public sealed class TtmuxLauncher(
 {
     private readonly TtmuxPipeClient _client = client ?? new TtmuxPipeClient();
     private readonly ProcessRunner _runner = runner ?? new ProcessRunner();
+    private static readonly SemaphoreSlim StartupGate = new(1, 1);
 
     public string? TtmuxPath { get; } = ttmuxPath ?? ToolLocator.FindTtmux();
 
+    /// <summary>只生成启动上下文，不保存或校验同步目录，也不修改工作区配置。</summary>
+    public static Workspace PrepareClaudeLaunch(
+        Workspace source, string sessionId, ClaudeSessionInfo? session = null)
+    {
+        var id = sessionId.Trim();
+        var matchingSession = session is not null &&
+            string.Equals(session.Id, id, StringComparison.OrdinalIgnoreCase) ? session : null;
+        source.ClaudeSessionPaths.TryGetValue(id.ToLowerInvariant(), out var remembered);
+        if (remembered is not null && !string.Equals(remembered.SshHost, source.SshHost, StringComparison.OrdinalIgnoreCase))
+        {
+            remembered = null;
+        }
+
+        var sameConfiguredSession = id.Length > 0 &&
+            string.Equals(id, source.ClaudeSessionId.Trim(), StringComparison.OrdinalIgnoreCase);
+        var rememberedDirectory = remembered is null ? null :
+            string.IsNullOrWhiteSpace(remembered.ClaudeWorkingDir) ? remembered.RemotePath :
+            $"{remembered.RemotePath.TrimEnd('/')}/{remembered.ClaudeWorkingDir.Trim('/')}";
+        var directory = matchingSession?.WorkingDirectory?.Trim();
+        // managed-example 的容器把宿主机工作区挂载为 /workspace；不能把容器路径当成宿主机路径。
+        if (WorkspacePathMigration.IsManagedHost(source.SshHost) && directory is not null &&
+            (directory == "/workspace" || directory.StartsWith("/workspace/", StringComparison.Ordinal)))
+        {
+            directory = WorkspacePathMigration.KnownManagedRoot + directory["/workspace".Length..];
+        }
+        if (string.IsNullOrWhiteSpace(directory))
+        {
+            directory = rememberedDirectory ?? (sameConfiguredSession ? source.EffectiveClaudePath : null);
+        }
+        if (string.IsNullOrWhiteSpace(directory)) { directory = source.RemoteRootPath.Trim(); }
+
+        var syncDirectory = rememberedDirectory ?? (sameConfiguredSession ? source.EffectiveClaudePath : null);
+        var local = syncDirectory is not null &&
+            string.Equals(syncDirectory.TrimEnd('/'), directory.TrimEnd('/'), StringComparison.Ordinal)
+            ? remembered?.LocalPath ?? source.LocalPath : string.Empty;
+        return new Workspace
+        {
+            Id = source.Id, Name = source.Name, SshHost = source.SshHost,
+            SshUser = source.SshUser, SshPort = source.SshPort,
+            ClaudeCommand = source.ClaudeCommand, ClaudeSessionId = id,
+            LocalPath = local, RemotePath = directory,
+            TtmuxWorkspace = source.TtmuxWorkspace,
+            RemoteSessionId = id.Length == 0 ? source.RemoteSessionId : string.Empty,
+        };
+    }
+
+    public Task<LaunchResult> OpenClaudeAsync(
+        Workspace ws,
+        CancellationToken ct = default) =>
+        OpenClaudeAsync(ws, sessionTopic: null, localCwd: null, ct);
+
     public async Task<LaunchResult> OpenClaudeAsync(
         Workspace ws,
+        string? sessionTopic,
+        string? localCwd,
         CancellationToken ct = default)
     {
-        if (TtmuxPath is null)
+        // 现有实例只通过 IPC 接收新任务，不因一次 ping 超时就重复拉起 exe。
+        if (await EnsureTtmuxReadyAsync(ct).ConfigureAwait(false) is { } error)
         {
-            return LaunchResult.Fail(
-                "未找到 ttmux.exe。请在设置中指定路径，或安装 ttmux。");
+            return LaunchResult.Fail(error);
         }
 
-        // 1. 确保 ttmux 在运行
-        if (!await _client.PingAsync(ct).ConfigureAwait(false))
-        {
-            if (!TryStartTtmux())
-            {
-                return LaunchResult.Fail("ttmux 启动失败");
-            }
-
-            if (!await WaitForPipeAsync(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false))
-            {
-                return LaunchResult.Fail("ttmux 已启动但管道未就绪（15s 超时）");
-            }
-        }
-
-        var wsName = ws.EffectiveTtmuxWorkspace;
+        var wsName = ClaudeWorkspaceName(ws);
         var command = BuildRemoteCommand(ws);
+        // null 表示沿用工作区目录；空字符串是调用方明确要求不显示关联目录。
+        var launchCwd = localCwd is null ? ws.LocalPath : localCwd.Trim();
+        if (!Directory.Exists(launchCwd)) { launchCwd = string.Empty; }
+        var launchTopic = string.IsNullOrWhiteSpace(sessionTopic)
+            ? null
+            : sessionTopic.Trim();
 
         // 2. 优先用 run_workspace —— 直接在 shell 执行命令，绕开按键模拟。
         //    ttmux 侧若未实现该方法，降级为 new_workspace + send_keys。
@@ -194,12 +253,20 @@ public sealed class TtmuxLauncher(
             {
                 name = wsName,
                 reuse = true,
-                cwd = ws.LocalPath,
+                cwd = launchCwd,
+                topic = launchTopic,
                 cmd = command,
-            }, TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+            }, TimeSpan.FromSeconds(25), ct).ConfigureAwait(false);
 
             if (GetCommandWarning(response) is { } warning)
             {
+                // 已知 ID 的工作区只属于该会话；同步目录变化不能迫使已有 SSH 退出重连。
+                if (!string.IsNullOrWhiteSpace(ws.ClaudeSessionId) &&
+                    warning.Contains("当前终端已连接远端", StringComparison.Ordinal))
+                {
+                    await TrySelectWorkspaceAsync(wsName, ct).ConfigureAwait(false);
+                    return new LaunchResult(true, wsName, "已切换到此会话，沿用已打开的远端连接");
+                }
                 return LaunchResult.Fail($"ttmux 未发送远端 Claude 命令：{warning}");
             }
 
@@ -211,6 +278,10 @@ public sealed class TtmuxLauncher(
             // 降级路径：按键模拟。路径含空格/引号/中文时可能出错。
             return await FallbackViaSendKeysAsync(wsName, command, ct).ConfigureAwait(false);
         }
+        catch (TtmuxException ex)
+        {
+            return LaunchResult.Fail(ex.Message);
+        }
     }
 
     /// <summary>打开远端终端（不启动 Claude）。</summary>
@@ -218,22 +289,9 @@ public sealed class TtmuxLauncher(
         Workspace ws,
         CancellationToken ct = default)
     {
-        if (TtmuxPath is null)
+        if (await EnsureTtmuxReadyAsync(ct).ConfigureAwait(false) is { } error)
         {
-            return LaunchResult.Fail("未找到 ttmux.exe");
-        }
-
-        if (!await _client.PingAsync(ct).ConfigureAwait(false))
-        {
-            if (!TryStartTtmux())
-            {
-                return LaunchResult.Fail("ttmux 启动失败");
-            }
-
-            if (!await WaitForPipeAsync(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false))
-            {
-                return LaunchResult.Fail("ttmux 已启动但管道未就绪（15s 超时）");
-            }
+            return LaunchResult.Fail(error);
         }
 
         // 远端 Shell 与 Claude 使用同一个实际工作目录。
@@ -241,7 +299,7 @@ public sealed class TtmuxLauncher(
         var remote =
             $"mkdir -p {Q(claudeDir)} && cd {Q(claudeDir)} && exec bash";
         var command = BuildPowerShellSshCommand(ws.SshHost, remote);
-        var wsName = $"{ws.EffectiveTtmuxWorkspace}/shell";
+        var wsName = $"{ClaudeWorkspaceName(ws)}/shell";
 
         try
         {
@@ -251,7 +309,7 @@ public sealed class TtmuxLauncher(
                 reuse = true,
                 cwd = ws.LocalPath,
                 cmd = command,
-            }, TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+            }, TimeSpan.FromSeconds(25), ct).ConfigureAwait(false);
 
             if (GetCommandWarning(response) is { } warning)
             {
@@ -272,18 +330,16 @@ public sealed class TtmuxLauncher(
 
     /// <summary>
     /// 构造远端命令。远端 tmux 保证会话持久化。
-    /// RemotePath 是同步根和 Claude 工作目录；如果显式配置 ClaudeWorkingDir，
-    /// 才会在其下创建/进入子目录。
-    /// 若需 Claude 跑在 RemotePath 之下的子目录（如多项目场景），由工作区编辑
-    /// 设 Workspace.ClaudeWorkingDir 单独指定；此时该子目录须**已经**被同步
-    /// 下来（建议提前在 Mutagen 会话里建好）。
+    /// 使用启动上下文的远端目录；没有目录时从 SSH 登录用户的 HOME 启动。
     /// </summary>
     public static string BuildRemoteCommand(Workspace ws)
     {
-        var sessionId = SafeTmuxId(
-            ws.EffectiveRemoteSessionId);
+        var sessionId = string.IsNullOrWhiteSpace(ws.ClaudeSessionId)
+            ? SafeTmuxId(ws.EffectiveRemoteSessionId)
+            : SafeTmuxId($"serversync-{ws.SshHost}-claude-{SessionScope(ws)}");
 
         var claudeDir = ws.EffectiveClaudePath;
+        var quotedDirectory = string.IsNullOrWhiteSpace(claudeDir) ? "\"$HOME\"" : Q(claudeDir);
         var claudeCommand = BuildClaudeLaunchCommand(
             ws.ClaudeCommand, ws.ClaudeSessionId);
 
@@ -291,7 +347,7 @@ public sealed class TtmuxLauncher(
         // 完全忽略 <command>。这会导致旧会话只剩 shell 时，点击“恢复”看似
         // 成功但 Claude 根本没有被重新启动。仅在 pane 确实是 shell 时发送
         // 当前命令；若 Claude/容器仍在运行则只 attach，避免中断远端会话。
-        var relaunchCommand = $"cd {Q(claudeDir)} && {claudeCommand}";
+        var relaunchCommand = $"cd {quotedDirectory} && {claudeCommand}";
         var runCommand =
             $"if tmux has-session -t {Q(sessionId)} 2>/dev/null; then " +
             $"pane=$(tmux display-message -p -t {Q(sessionId)} '#{{pane_id}}|#{{pane_current_command}}'); " +
@@ -302,9 +358,9 @@ public sealed class TtmuxLauncher(
             "esac; " +
             $"exec tmux attach-session -t {Q(sessionId)}; " +
             "else " +
-            $"exec tmux new-session -s {Q(sessionId)} -c {Q(claudeDir)} {Q(claudeCommand)}; fi";
+            $"exec tmux new-session -s {Q(sessionId)} -c {quotedDirectory} {Q(claudeCommand)}; fi";
 
-        var remote = $"mkdir -p {Q(claudeDir)} && {runCommand}";
+        var remote = string.IsNullOrWhiteSpace(claudeDir) ? runCommand : $"mkdir -p {Q(claudeDir)} && {runCommand}";
 
         return BuildPowerShellSshCommand(ws.SshHost, remote);
     }
@@ -321,6 +377,14 @@ public sealed class TtmuxLauncher(
 
         return cleaned.Length == 0 ? "claude" : cleaned;
     }
+
+    /// <summary>历史会话按主机与 ID 独立；未指定 ID 的新会话才按工作目录区分。</summary>
+    internal static string ClaudeWorkspaceName(Workspace ws) =>
+        $"{ws.EffectiveTtmuxWorkspace}/claude-{SessionScope(ws)}";
+
+    private static string SessionScope(Workspace ws) => Convert.ToHexString(SHA256.HashData(
+        Encoding.UTF8.GetBytes($"{ws.SshHost}\n{(string.IsNullOrWhiteSpace(ws.ClaudeSessionId) ? ws.EffectiveClaudePath : ws.ClaudeSessionId.Trim().ToLowerInvariant())}")))
+        [..12].ToLowerInvariant();
 
     /// <summary>POSIX shell 单引号转义。</summary>
     public static string Q(string value) =>
@@ -394,6 +458,8 @@ public sealed class TtmuxLauncher(
                 // 等 shell 就绪。ttmux 无"就绪"查询接口，用固定延迟兜底。
                 await Task.Delay(WorkspaceReadyDelay, ct).ConfigureAwait(false);
             }
+
+            await TrySelectWorkspaceAsync(wsName, ct).ConfigureAwait(false);
 
             // 命令已完成远端 POSIX 引用和本地 PowerShell 引用，
             // 空格/单引号都已安全，此处直接写入当前 pane。
@@ -528,6 +594,7 @@ public sealed class TtmuxLauncher(
             {
                 FileName = TtmuxPath,
                 UseShellExecute = true,
+                WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
             };
             System.Diagnostics.Process.Start(psi);
             return true;
@@ -536,6 +603,29 @@ public sealed class TtmuxLauncher(
         {
             return false;
         }
+    }
+
+    private async Task<string?> EnsureTtmuxReadyAsync(CancellationToken ct)
+    {
+        await StartupGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (await _client.PingAsync(ct).ConfigureAwait(false)) { return null; }
+            var running = System.Diagnostics.Process.GetProcessesByName("ttmux");
+            var alreadyRunning = running.Length > 0;
+            foreach (var process in running) { process.Dispose(); }
+            if (!alreadyRunning && !TryStartTtmux())
+            {
+                return TtmuxPath is null
+                    ? "未找到 ttmux.exe。请在设置中指定路径，或安装 ttmux。"
+                    : "ttmux 启动失败";
+            }
+            if (await WaitForPipeAsync(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false)) { return null; }
+            return alreadyRunning
+                ? "ttmux 正在运行，但 IPC 接口暂不可用；未重复启动或关闭现有会话，请检查 ttmux 版本和接口状态"
+                : "ttmux 已启动但管道未就绪（15s 超时）";
+        }
+        finally { StartupGate.Release(); }
     }
 
     private async Task<bool> WaitForPipeAsync(TimeSpan timeout, CancellationToken ct)

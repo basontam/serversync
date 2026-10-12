@@ -133,6 +133,7 @@
                 <TextBlock Text="远程 Claude：" VerticalAlignment="Center"
                            FontSize="12" Foreground="{StaticResource TextMuted}" />
                 <TextBlock Text="{Binding ConnectionLabel, Mode=OneWay}"
+                           ToolTip="{Binding ConnectionCheckedAtText, Mode=OneWay}"
                            Margin="0,0,16,0" VerticalAlignment="Center"
                            FontSize="12" FontWeight="Medium" />
                 <ItemsControl ItemsSource="{Binding HealthItems}">
@@ -153,15 +154,18 @@
                     </DataTemplate>
                   </ItemsControl.ItemTemplate>
                 </ItemsControl>
+                <TextBlock Text="{Binding ConnectionCheckedAtText, Mode=OneWay}"
+                           VerticalAlignment="Center" FontSize="11"
+                           Foreground="{StaticResource TextMuted}" />
               </StackPanel>
             </ScrollViewer>
           </DockPanel>
         </Border>
 
         <!-- 同步路径与模式 -->
-        <Border Grid.Row="1" Background="{StaticResource BgPrimary}"
+        <Border Grid.Row="2" Background="{StaticResource BgPrimary}"
                 BorderBrush="{StaticResource BorderSoft}" BorderThickness="1"
-                CornerRadius="8" Padding="14,12">
+                CornerRadius="8" Padding="14,12" Margin="0,10,0,0">
           <Grid>
             <Grid.RowDefinitions>
               <RowDefinition Height="Auto" />
@@ -200,7 +204,7 @@
                 <Button DockPanel.Dock="Right" Content="选择" Margin="6,0,0,0"
                         Padding="8,2" FontSize="11"
                         Command="{Binding ChooseRemoteDirectoryCommand}"
-                        IsEnabled="{Binding CanCheckConnection}" />
+                      IsEnabled="{Binding CanBrowseRemoteDirectory}" />
                 <TextBox Text="{Binding RemotePathEditor, UpdateSourceTrigger=PropertyChanged}"
                          FontFamily="Consolas, Microsoft YaHei UI" FontSize="12"
                          ToolTip="输入远端 POSIX 目录，或点击“选择”通过 SSH 浏览" />
@@ -219,7 +223,7 @@
                         ItemsSource="{Binding Source={StaticResource WorkModeValues}}" />
               <Button Content="保存同步路径" Padding="10,3" FontSize="11"
                       Command="{Binding ApplyWorkspaceSettingsCommand}" />
-              <TextBlock Text="同步、首包和 Claude 启动使用当前工作区已保存的目录"
+              <TextBlock Text="同步和首包使用已保存的目录；Claude 启动无需配置同步目录"
                          Margin="10,0,0,0" VerticalAlignment="Center"
                          FontSize="11" Foreground="{StaticResource TextMuted}" />
             </StackPanel>
@@ -227,7 +231,7 @@
         </Border>
 
         <!-- Claude 会话快捷操作 -->
-        <Border Grid.Row="2" Background="{StaticResource BgSecondary}"
+        <Border Grid.Row="1" Background="{StaticResource BgSecondary}"
                 BorderBrush="{StaticResource BorderSoft}" BorderThickness="1"
                 CornerRadius="8" Padding="14,10" Margin="0,10,0,0">
           <StackPanel>
@@ -245,6 +249,7 @@
               <TextBlock Grid.Row="0" Grid.Column="0" Text="会话选择"
                          VerticalAlignment="Center" />
               <ComboBox Grid.Row="0" Grid.Column="1"
+                        IsEnabled="{Binding CanSelectClaudeSession}"
                         ItemsSource="{Binding ClaudeSessions}"
                         SelectedItem="{Binding SelectedClaudeSession}"
                         ToolTip="容器内 Claude 历史会话；列表文本是摘要，悬停可看会话 ID">
@@ -270,8 +275,11 @@
               <Button Grid.Row="1" Grid.Column="2" Content="启动/恢复 Claude（ttmux）"
                       Margin="8,8,0,0" Padding="10,3" FontSize="11"
                       Command="{Binding OpenClaudeCommand}"
+                      ToolTip="仅启动/恢复所选会话，不要求同步目录，也不会保存或修改同步路径"
                       CommandParameter="{Binding SelectedWorkspace}" />
             </Grid>
+            <TextBlock Text="{Binding SessionDirectoryHint}" Margin="0,8,0,0"
+                       FontSize="11" TextWrapping="Wrap" Foreground="{StaticResource TextMuted}" />
           </StackPanel>
         </Border>
 
@@ -537,7 +545,7 @@
                 <Button Grid.Row="1" Grid.Column="2" Content="选择"
                         Margin="6,8,0,0" Padding="9,2"
                         Command="{Binding ChooseRemoteDirectoryCommand}"
-                        IsEnabled="{Binding CanCheckConnection}" />
+                        IsEnabled="{Binding CanBrowseRemoteDirectory}" />
 
                 <TextBlock Grid.Row="2" Grid.Column="0" Text="ttmux 会话名"
                            Margin="0,8,0,0" VerticalAlignment="Center" />
@@ -718,6 +726,27 @@
               <TextBlock FontSize="12" FontFamily="Consolas, Microsoft YaHei UI" Margin="0,3,0,0">
                 <Run Text="ttmux    " /><Run Text="{Binding TtmuxPath, Mode=OneWay}" />
               </TextBlock>
+              <Grid Margin="0,8,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="150" />
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="ttmux 自定义路径" VerticalAlignment="Center" />
+                <TextBox Grid.Column="1"
+                         Text="{Binding TtmuxPathEditor, UpdateSourceTrigger=PropertyChanged}"
+                         FontFamily="Consolas, Microsoft YaHei UI"
+                         ToolTip="可输入 ttmux.exe 完整路径或其所在目录；留空恢复自动探测" />
+                <Button Grid.Column="2" Content="选择" Margin="6,0,0,0"
+                        Padding="9,2" Command="{Binding ChooseTtmuxPathCommand}" />
+              </Grid>
+              <StackPanel Orientation="Horizontal" Margin="150,6,0,0">
+                <Button Content="保存 ttmux 路径" Padding="10,3"
+                        Command="{Binding SaveTtmuxPathCommand}" />
+                <TextBlock Text="留空并保存可恢复自动探测；该设置按当前 Windows 用户保存"
+                           Margin="10,0,0,0" VerticalAlignment="Center"
+                           FontSize="11" Foreground="{StaticResource TextMuted}" />
+              </StackPanel>
               <TextBlock FontSize="12" FontFamily="Consolas, Microsoft YaHei UI" Margin="0,3,0,0">
                 <Run Text="ssh      " /><Run Text="{Binding SshEnv.SshPath, Mode=OneWay}" />
               </TextBlock>
@@ -725,6 +754,9 @@
                          Foreground="{StaticResource TextMuted}">
                 <Run Text="ssh-agent  " /><Run Text="{Binding SshEnv.AgentAdvice, Mode=OneWay}" />
               </TextBlock>
+              <TextBlock FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap"
+                         Foreground="{StaticResource TextMuted}"
+                         Text="ssh-agent 仅用于缓存带密码的 SSH 私钥；未运行不一定影响连接，最终以“检查连接”结果为准。" />
             </StackPanel>
           </Border>
 
@@ -734,6 +766,20 @@
                   CornerRadius="8" Padding="14,12" Margin="0,12,0,0">
             <StackPanel DataContext="{Binding Settings}">
               <TextBlock Text="同步选项（当前工作区）" FontWeight="Medium" Margin="0,0,0,10" />
+
+              <CheckBox Content="首包完整下载后自动解压"
+                        IsChecked="{Binding DownloadBeforeExtract, Mode=TwoWay}"
+                        Margin="0,0,0,4" />
+              <TextBlock Text="默认开启：下载完成并检查包大小后再解压，需要两端额外临时空间；关闭后 TarGz 边下载边解压，Zip/7z 始终完整下载后解压。"
+                         TextWrapping="Wrap" FontSize="11" Margin="0,0,0,12"
+                         Foreground="{StaticResource TextMuted}" />
+
+              <CheckBox Content="完整包下载使用 SCP（默认使用 SSH 直传）"
+                        IsChecked="{Binding UseScpDownload, Mode=TwoWay}"
+                        Margin="0,0,0,4" />
+              <TextBlock Text="SCP 与 SSH 的速度取决于网络和服务器；两者都支持完整下载后自动解压。此选项不影响 TarGz 边下边解模式。"
+                         TextWrapping="Wrap" FontSize="11" Margin="0,0,0,12"
+                         Foreground="{StaticResource TextMuted}" />
 
               <Grid Margin="0,0,0,8">
                 <Grid.ColumnDefinitions>

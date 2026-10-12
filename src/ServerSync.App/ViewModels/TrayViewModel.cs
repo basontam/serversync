@@ -60,11 +60,13 @@ public sealed partial class WorkspaceStatusViewModel : ObservableObject
 public sealed partial class TrayViewModel : ObservableObject
 {
     private readonly MutagenBridge? _bridge;
+    private readonly ServerSync.Core.Services.ConfigStore _configStore;
 
     public TrayViewModel()
     {
+        _configStore = new ServerSync.Core.Services.ConfigStore();
         MutagenPath = ToolLocator.FindMutagen();
-        TtmuxPath = ToolLocator.FindTtmux();
+        TtmuxPath = ToolLocator.FindTtmux(_configStore.Load().TtmuxPath);
         SshEnv = SshConfigReader.Inspect();
 
         if (MutagenPath is not null)
@@ -85,7 +87,8 @@ public sealed partial class TrayViewModel : ObservableObject
 
     public string? MutagenPath { get; }
 
-    public string? TtmuxPath { get; }
+    [ObservableProperty]
+    private string? _ttmuxPath;
 
     public SshEnvironment SshEnv { get; }
 
@@ -125,11 +128,6 @@ public sealed partial class TrayViewModel : ObservableObject
             if (SshEnv.SshPath is null)
             {
                 list.Add("未找到 ssh.exe");
-            }
-
-            if (!SshEnv.AgentRunning)
-            {
-                list.Add("ssh-agent 未运行");
             }
 
             return list;
@@ -223,8 +221,13 @@ public sealed partial class TrayViewModel : ObservableObject
         IsBusy = true;
         try
         {
+            TtmuxPath = ToolLocator.FindTtmux(_configStore.Load().TtmuxPath);
+            OnPropertyChanged(nameof(IsTtmuxReady));
+            OnPropertyChanged(nameof(Blockers));
+
             var result = await new ServerSync.Core.Terminal.TtmuxLauncher(TtmuxPath)
-                .OpenClaudeAsync(ws).ConfigureAwait(true);
+                .OpenClaudeAsync(ServerSync.Core.Terminal.TtmuxLauncher.PrepareClaudeLaunch(
+                    ws, ws.ClaudeSessionId)).ConfigureAwait(true);
             EngineStatus = result.Success
                 ? $"Claude 已在 ttmux 打开（{result.WorkspaceName}）"
                 : $"启动失败：{result.Message}";

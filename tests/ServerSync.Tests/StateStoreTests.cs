@@ -39,6 +39,39 @@ public class StateStoreTests : IDisposable
     // ---------- 活动流 ----------
 
     [Fact]
+    public void PathChange_InvalidatesBaselineButPreservesHistoricalEntries()
+    {
+        var id = _store.CreateSnapshot(_ws, [F("old-project.txt")], purpose: "baseline");
+        _store.GetLatestSnapshot(_ws).Should().NotBeNull();
+        _store.InvalidateSnapshotsForPathChange(_ws);
+        _store.GetLatestSnapshot(_ws).Should().BeNull();
+        _store.LoadSnapshotEntries(id).Should().ContainSingle();
+        _store.CreateSnapshot(_ws, [F("new-project.txt")], purpose: "baseline");
+        _store.GetLatestSnapshot(_ws).Should().NotBeNull();
+    }
+
+    [Fact]
+    public void ConnectionCheck_PersistsAndSeparatesEndpoints()
+    {
+        var checkedAt = DateTimeOffset.FromUnixTimeMilliseconds(1_788_000_000_000);
+        var health = new WorkspaceHealth(true, true, "原始登录输出", "已登录",
+            ConnectionHealth.Healthy, [new HealthCheckItem("SSH 连接", true, "server")]);
+        _store.SaveConnectionCheck("目标一", new SavedConnectionCheck(checkedAt, health));
+
+        using var reopened = new StateStore(_dbPath);
+        var restored = reopened.GetConnectionCheck("目标一")!;
+        restored.CheckedAt.Should().Be(checkedAt);
+        restored.Health.Health.Should().Be(ConnectionHealth.Healthy);
+        restored.Health.Items.Should().ContainSingle().Which.Detail.Should().Be("server");
+        restored.Health.AuthOutput.Should().BeEmpty();
+        reopened.GetConnectionCheck("目标二").Should().BeNull();
+
+        reopened.SaveConnectionCheck("目标一", new SavedConnectionCheck(checkedAt.AddMinutes(1),
+            health with { SshOk = false, Health = ConnectionHealth.Unavailable }));
+        reopened.GetConnectionCheck("目标一")!.Health.SshOk.Should().BeFalse();
+    }
+
+    [Fact]
     public void Activity_AppendAndRead()
     {
         _store.AppendActivity(new SyncActivityRecord
@@ -466,7 +499,7 @@ public class SshEnvironmentTests
 
         env.NeedsAgent.Should().BeFalse();
         env.IsReady.Should().BeTrue();          // agent 未运行也算就绪
-        env.AgentAdvice.Should().Contain("不影响");
+        env.AgentAdvice.Should().Contain("可直接使用");
     }
 
     [Fact]
@@ -482,7 +515,7 @@ public class SshEnvironmentTests
 
         env.NeedsAgent.Should().BeTrue();
         env.IsReady.Should().BeFalse();
-        env.AgentAdvice.Should().Contain("需启动");
+        env.AgentAdvice.Should().Contain("请启动");
     }
 
     [Fact]
