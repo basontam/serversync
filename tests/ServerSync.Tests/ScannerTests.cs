@@ -425,6 +425,44 @@ public class LocalScannerTests : IDisposable
     }
 
     [Fact]
+    public void Scan_KeepsOfficeOwnerFilesAndReportsLockedContent()
+    {
+        Write("model/示例模型_v4.xlsx");
+        Write("model/~$示例模型_v4.xlsx");
+        Write("~$报告.DOCX");
+        Write("deck/~$演示.pptx");
+        using var locked = new FileStream(Path.Combine(_root, "model", "~$示例模型_v4.xlsx"),
+            FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
+        // 不静默排除占用文件；校验必须明确报告未能读取的路径。
+        var result = _scanner.Scan(_root, []);
+        result.Entries.Should().ContainKey("model/示例模型_v4.xlsx");
+        result.Entries.Should().ContainKey("model/~$示例模型_v4.xlsx");
+        var hashes = LocalScanner.HashEntries(_root, result.Entries,
+            result.Entries.Values.Where(entry => !entry.IsDir).Select(entry => entry.Path));
+        hashes.FailedPaths.Should().Contain("model/~$示例模型_v4.xlsx");
+        hashes.Hashes.Should().ContainKey("model/示例模型_v4.xlsx");
+    }
+
+    [Theory]
+    [InlineData("model/~$示例模型_v4.xlsx")]
+    [InlineData("model/示例模型_v4.xlsx")]
+    public void SyncPreflight_BlocksLockedFilesAndAllowsRetryAfterClosing(string path)
+    {
+        Write(path, "原始内容");
+        var workspace = new Workspace { Name = "占用测试", LocalPath = _root, SshHost = "unused", RemotePath = "/unused" };
+        var changes = new[] { new FileChange(ChangeKind.Modify, ChangeFlow.RemoteToLocal, path, false) };
+        var check = () => SyncAccessGuard.EnsureLocalAccess(workspace, changes);
+        using (var locked = new FileStream(Path.Combine(_root, path), FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+        {
+            check.Should().Throw<IOException>().WithMessage("*" + path + "*请保存并关闭相关文档*");
+            Directory.Exists(Path.Combine(_root, ".serversync-trash")).Should().BeFalse();
+        }
+        check.Should().NotThrow();
+        File.ReadAllText(Path.Combine(_root, path)).Should().Be("原始内容");
+    }
+
+    [Fact]
     public void Scan_MissingRootIsReported()
     {
         var result = _scanner.Scan(Path.Combine(_root, "nope"));

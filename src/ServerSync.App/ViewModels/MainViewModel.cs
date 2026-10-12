@@ -1856,6 +1856,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             var sessionName = MutagenBridge.SessionName(ws);
             var sessions = await ReconcileMutagenSessionAsync(ws, CurrentMode).ConfigureAwait(true);
 
+            SyncAccessGuard.ThrowIfEndpointProblems(sessions);
+            var preflightChanges = Changes.Where(row => row.IsSelected).Select(row => row.Change)
+                .Concat(ConflictResolutionPlanner.BuildChanges(Conflicts.Select(row => row.Item))).ToList();
+            StatusMessage = "检查文件占用与访问权限…";
+            await Task.Run(() => SyncAccessGuard.EnsureLocalAccess(ws, preflightChanges)).ConfigureAwait(true);
+
             // Git 历史交接可能切换工作树或更新工作树。实时会话必须先暂停，
             // 否则 Mutagen 与 git checkout/merge 会同时写同一批普通文件。
             if (CurrentMode == WorkMode.Realtime && sessions.Count > 0)
@@ -2018,6 +2024,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             StatusMessage = $"执行失败：{ex.Message}";
             _state.AppendHistory(ws.Id, CurrentMode.ToString(), "Failed", ex.Message);
             LoadHistoryRows();
+            MessageBox.Show(StatusMessage, "同步未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
@@ -2120,6 +2127,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 }
                 else
                 {
+                    SyncAccessGuard.ThrowIfEndpointProblems([session]);
                     var issues = new List<string>();
                     if (session.Paused)
                     {
@@ -2142,11 +2150,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                     if (session.IsHalted)
                     {
                         issues.Add($"会话已暂停：{session.LastError}");
-                    }
-
-                    if (session.Alpha.HasProblems || session.Beta.HasProblems)
-                    {
-                        issues.Add("端点仍有扫描或传输问题");
                     }
 
                     if (issues.Count == 0)
