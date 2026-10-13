@@ -7,6 +7,26 @@ namespace ServerSync.Tests;
 
 public class EndpointAlignmentVerifierTests
 {
+    [Theory]
+    [InlineData(ChangeKind.Add)]
+    [InlineData(ChangeKind.Modify)]
+    public void ExpectedTransfers_BothEndpointsMissingMustFail(ChangeKind kind)
+    {
+        var check = () => EndpointAlignmentVerifier.EnsureExpectedTransfersExist(
+            [new FileChange(kind, ChangeFlow.RemoteToLocal, "asset.page", false)],
+            new Dictionary<string, Entry>(), new Dictionary<string, Entry>());
+        check.Should().Throw<IOException>().WithMessage("*asset.page*");
+    }
+
+    [Fact]
+    public void ExpectedTransfers_ExistingFilesPass()
+    {
+        var entries = new Dictionary<string, Entry> { ["asset.page"] = FileEntry("asset.page") };
+        var check = () => EndpointAlignmentVerifier.EnsureExpectedTransfersExist(
+            [new FileChange(ChangeKind.Modify, ChangeFlow.RemoteToLocal, "asset.page", false)], entries, entries);
+        check.Should().NotThrow();
+    }
+
     private static Entry FileEntry(
         string path,
         long size = 10,

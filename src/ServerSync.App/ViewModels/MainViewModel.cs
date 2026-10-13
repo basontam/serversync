@@ -1643,7 +1643,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 {
                     // 读取的是本机 Mutagen 守护进程状态，不会再次扫描远端文件。
                     var sessions = await _bridge
-                        .ListAsync(ws.Id, operationCts.Token)
+                        .ListForPairAsync(ws, operationCts.Token)
                         .ConfigureAwait(true);
                     _engineExcludedConflictCount = sessions
                         .Aggregate(0UL, (total, session) =>
@@ -1850,13 +1850,15 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         var pausedForDelete = false;
         var pausedForGit = false;
+        var sessionName = MutagenBridge.SessionName(ws);
         string? gitHistoryMessage = null;
         try
         {
-            var sessionName = MutagenBridge.SessionName(ws);
             var sessions = await ReconcileMutagenSessionAsync(ws, CurrentMode).ConfigureAwait(true);
+            if (sessions.Count > 0) sessionName = MutagenBridge.SessionTarget(sessions[0]);
 
-            SyncAccessGuard.ThrowIfEndpointProblems(sessions);
+            // 暂停会话保留的是上次错误；重试以本次本地访问检查及恢复后的校验为准。
+            SyncAccessGuard.ThrowIfEndpointProblems(sessions.Where(s => !s.Paused));
             var preflightChanges = Changes.Where(row => row.IsSelected).Select(row => row.Change)
                 .Concat(ConflictResolutionPlanner.BuildChanges(Conflicts.Select(row => row.Item))).ToList();
             StatusMessage = "检查文件占用与访问权限…";
@@ -1952,7 +1954,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 }
             }
 
-            if (pausedForDelete || pausedForGit)
+            if (pausedForDelete || pausedForGit || sessions.Any(s => s.Paused))
             {
                 var resume = await _bridge
                     .ResumeAsync(sessionName)
@@ -2001,7 +2003,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
             // flush 只代表引擎接受了命令；只有两端复扫、内容校验和 Git
             // 历史都通过，才允许把这一刻写成新的共同基线。
-            var verification = await VerifyAndUpdateBaselineAfterSyncAsync(ws)
+            var verification = await VerifyAndUpdateBaselineAfterSyncAsync(ws, executionChanges)
                 .ConfigureAwait(true);
             StatusMessage = verification.Message;
 
@@ -2022,6 +2024,21 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         catch (Exception ex)
         {
             StatusMessage = $"执行失败：{ex.Message}";
+            // 失败可能发生在部分传输之后，旧计划不能再作为执行依据。
+            ClearPlan();
+            try
+            {
+                var remainingSessions = await _bridge.ListForPairAsync(ws).ConfigureAwait(true);
+                if (remainingSessions.Count > 0)
+                {
+                    var pause = await _bridge.PauseAsync(MutagenBridge.SessionTarget(remainingSessions[0])).ConfigureAwait(true);
+                    StatusMessage += pause.Success ? "；同步已暂停" : $"；暂停失败：{pause.Combined}";
+                }
+            }
+            catch (Exception pauseError) { StatusMessage += $"；暂停失败：{pauseError.Message}"; }
+            pausedForDelete = false;
+            pausedForGit = false;
+            StatusMessage += "；请关闭占用文件或处理错误后重新扫描差异，再执行";
             _state.AppendHistory(ws.Id, CurrentMode.ToString(), "Failed", ex.Message);
             LoadHistoryRows();
             MessageBox.Show(StatusMessage, "同步未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -2033,7 +2050,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 try
                 {
                     var resume = await _bridge
-                        .ResumeAsync(MutagenBridge.SessionName(ws))
+                        .ResumeAsync(sessionName)
                         .ConfigureAwait(true);
                     if (!resume.Success)
                     {
@@ -2053,8 +2070,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>
     /// 返回当前工作区可复用的 Mutagen 会话。
-    /// 发现会话仍绑定旧本地/远端目录时只终止会话，不触碰任何端点文件，
-    /// 随后的执行流程会按当前配置重新创建会话。
+    /// 其他目录对保持后台运行，只检查当前目录对的配置。
     /// </summary>
     private async Task<List<MutagenSession>> ReconcileMutagenSessionAsync(
         Workspace ws,
@@ -2066,39 +2082,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             return [];
         }
 
-        var sessions = await _bridge.ListAsync(ws.Id, ct).ConfigureAwait(true);
-        var stale = sessions
-            .Where(session => !MutagenBridge.SessionMatchesWorkspace(session, ws, mode))
-            .ToList();
-
-        foreach (var session in stale)
-        {
-            var name = string.IsNullOrWhiteSpace(session.Name)
-                ? MutagenBridge.SessionName(ws)
-                : session.Name;
-            var terminated = await _bridge
-                .TerminateAsync(name!, ct)
-                .ConfigureAwait(true);
-            if (!terminated.Success)
-            {
-                throw new ProcessException(
-                    $"终止旧同步会话失败：{terminated.Combined}", terminated);
-            }
-        }
-
-        if (stale.Count > 0)
-        {
-            StatusMessage = "检测到同步会话仍绑定旧目录，已清理旧会话，执行时将按当前目录重建";
-            var staleNames = stale
-                .Select(session => session.Name ?? MutagenBridge.SessionName(ws))
-                .ToHashSet(StringComparer.Ordinal);
-            return sessions
-                .Where(session => !staleNames.Contains(
-                    session.Name ?? MutagenBridge.SessionName(ws)))
-                .ToList();
-        }
-
-        return sessions;
+        return await _bridge.ReconcilePairAsync(ws, mode, ct).ConfigureAwait(true);
     }
 
     /// <summary>
@@ -2116,10 +2100,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             for (var attempt = 0; attempt < attempts; attempt++)
             {
                 var sessions = await _bridge!
-                    .ListAsync(ws.Id, timeout.Token)
+                    .ListForPairAsync(ws, timeout.Token)
                     .ConfigureAwait(true);
                 var session = sessions.FirstOrDefault(item =>
-                    string.Equals(item.Name, sessionName, StringComparison.Ordinal));
+                    string.Equals(MutagenBridge.SessionTarget(item), sessionName, StringComparison.Ordinal));
 
                 if (session is null)
                 {
@@ -2176,10 +2160,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>
     /// 同步后的事务收口：复扫两端、按需校验内容、复核 Git 历史，全部通过后
-    /// 才写共同基线。任一项失败都不覆盖旧基线，也不清空当前计划。
+    /// 才写共同基线。任一项失败都不覆盖旧基线，并作废旧计划。
     /// </summary>
     private async Task<SyncVerificationOutcome> VerifyAndUpdateBaselineAfterSyncAsync(
-        Workspace ws)
+        Workspace ws, IReadOnlyList<FileChange> expectedChanges)
     {
         StatusMessage = "同步完成，复扫两端目录…";
         var previousSnapshot = _state.GetLatestSnapshot(ws.Id);
@@ -2211,6 +2195,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             throw new InvalidOperationException("远端同步目录不存在");
         }
 
+        EndpointAlignmentVerifier.EnsureExpectedTransfersExist(expectedChanges, local.Entries, remote.Entries);
         ContentHashCoordinator.ReuseKnownHashes(baseline, local.Entries);
         ContentHashCoordinator.ReuseKnownHashes(localFingerprints, local.Entries);
         ContentHashCoordinator.ReuseKnownHashes(baseline, remote.Entries);
@@ -2266,8 +2251,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             requireContentHash: ws.Options.Checksum != ChecksumPolicy.SizeAndTime);
         if (!alignment.IsAligned)
         {
-            // 保留用户可见的残留计划，下一次点击“执行”仍然有明确对象；
-            // 更重要的是不把未对齐状态写成共同基线。
+            // 生成残留诊断，但失败出口会作废计划，重试前必须重新扫描。
             var residualPlan = new DiffScanner(ws.Options).PlanMerge(
                 baseline,
                 local.Entries,
@@ -2795,8 +2779,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             }
 
             EngineStatus = statuses.Count == 0
-                ? "无活动会话"
-                : $"{statuses.Count} 个会话";
+                ? "无后台同步目录"
+                : $"{statuses.Count} 个后台同步目录，{statuses.Count(s => s.Paused || s.Halted)} 个暂停或异常";
 
             LoadHistoryRows();
         });

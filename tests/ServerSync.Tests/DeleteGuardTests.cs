@@ -405,7 +405,7 @@ public class MutagenBridgeArgsTests
         var name = MutagenBridge.SessionName(ws);
 
         name.Should().StartWith("serversync-");
-        name.Should().HaveLength("serversync-".Length + 8);
+        name.Length.Should().BeLessThanOrEqualTo(64);
         MutagenBridge.SessionName(ws).Should().Be(name);   // 稳定
     }
 

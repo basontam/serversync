@@ -113,10 +113,39 @@ public sealed class IncrementalSyncLiveTests(ITestOutputHelper output)
             session.Alpha.HasProblems.Should().BeFalse();
             session.Beta.HasProblems.Should().BeFalse();
 
+            // 引擎已有共同基线后，强制重复执行原计划。第二个目标被占用，
+            // 第一个已替换：精确覆盖“部分成功后失败，再重试”的事故路径。
+            (await bridge.PauseAsync(sessionName)).Success.Should().BeTrue();
+            if (!upload)
+            {
+                var lockedPath = Path.Combine(ws.LocalPath,
+                    execution.Where(c => c.RequiresTargetReset).ElementAt(1).Path);
+                var trashBeforeFailure = state.GetTrashSize(ws.Id);
+                using (var locked = new FileStream(lockedPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    var retry = () => new SyncDeletionExecutor().ApplyAsync(ws, plan.Id, execution, state);
+                    await retry.Should().ThrowAsync<IOException>();
+                    state.GetTrashSize(ws.Id).Should().BeGreaterThan(trashBeforeFailure,
+                        "必须先有一个文件成功替换，随后才触发失败");
+                    foreach (var change in execution.Where(c => c.Kind == ChangeKind.Modify))
+                        File.Exists(Path.Combine(ws.LocalPath, change.Path)).Should().BeTrue();
+                }
+                // 即便失败后恢复引擎，也不能把目标替换解释成删除。
+                (await bridge.ResumeAsync(sessionName)).Success.Should().BeTrue();
+                (await bridge.FlushAsync(sessionName)).Success.Should().BeTrue();
+                await Remote($"cd '{remoteRoot}'; for i in 0 1 2 3 4 5 6 7 8 9; do test -f file$i.txt || exit 1; done");
+                (await bridge.PauseAsync(sessionName)).Success.Should().BeTrue();
+            }
+            await new SyncDeletionExecutor().ApplyAsync(ws, plan.Id, execution, state);
+            (await bridge.ResumeAsync(sessionName)).Success.Should().BeTrue();
+            (await bridge.FlushAsync(sessionName)).Success.Should().BeTrue();
+
             local = new LocalScanner().Scan(ws.LocalPath, ws.ExcludeRules, includeGitMetadata: false);
             remote = await new RemoteScanner().ScanAsync(ws.SshHost, ws.RemotePath,
                 ws.ExcludeRules, includeGitMetadata: false);
+            EndpointAlignmentVerifier.EnsureExpectedTransfersExist(execution, local.Entries, remote.Entries);
             var paths = remote.Entries.Values.Where(e => !e.IsDir).Select(e => e.Path).ToList();
+            paths.Should().HaveCount(11, "不能把两端同时丢文件误报为对齐成功");
             var localHashes = LocalScanner.HashEntries(ws.LocalPath, local.Entries, paths);
             var remoteHashes = await new RemoteScanner().HashAsync(ws.SshHost, ws.RemotePath, paths);
             localHashes.FailedPaths.Should().BeEmpty();
@@ -126,7 +155,7 @@ public sealed class IncrementalSyncLiveTests(ITestOutputHelper output)
             var rescanned = new DiffScanner().PlanMerge(baseline, local.Entries, remote.Entries);
             rescanned.Changes.Should().BeEmpty();
             rescanned.Conflicts.Should().BeEmpty();
-            output.WriteLine($"已有冲突会话={sessionCreatedAfterScan}，上传={upload}：新增 1、修改 10，旧版本可恢复，逐文件哈希一致，复扫 0 差异。");
+            output.WriteLine($"已有冲突会话={sessionCreatedAfterScan}，上传={upload}：原计划重复执行后源端 11 文件完整保留，逐文件哈希一致，复扫 0 差异；下载场景另验证占用导致部分失败后重试。");
         }
         finally
         {

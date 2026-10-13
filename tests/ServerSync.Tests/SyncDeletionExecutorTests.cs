@@ -64,7 +64,7 @@ public sealed class SyncDeletionExecutorTests
     }
 
     [Fact]
-    public async Task Apply_TimestampWinnerReset_MovesOlderTargetToTrash()
+    public async Task Apply_DirectoryReplacementFailsWithoutRemovingTarget()
     {
         var root = Path.Combine(Path.GetTempPath(), $"serversync-reset-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
@@ -86,23 +86,24 @@ public sealed class SyncDeletionExecutorTests
                 ChangeKind.Modify,
                 ChangeFlow.RemoteToLocal,
                 "old.txt",
-                IsDir: false,
+                IsDir: true,
                 SourceBytes: 128,
                 TargetBytes: 64)
             {
                 RequiresTargetReset = true,
             };
 
-            var applied = await new SyncDeletionExecutor().ApplyAsync(
+            var action = () => new SyncDeletionExecutor().ApplyAsync(
                 workspace,
                 Guid.NewGuid(),
                 [change],
                 store,
                 sshPath: "unused");
 
-            applied.Should().Be(1);
-            File.Exists(file).Should().BeFalse();
-            store.GetTrashSize(workspace.Id).Should().Be(64);
+            await action.Should().ThrowAsync<IOException>();
+            File.Exists(file).Should().BeTrue();
+            new FileInfo(file).Length.Should().Be(64);
+            store.GetTrashSize(workspace.Id).Should().Be(0);
         }
         finally
         {

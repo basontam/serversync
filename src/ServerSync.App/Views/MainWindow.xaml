@@ -677,19 +677,23 @@
             </ListView>
           </Border>
 
-          <TextBlock Text="当前会话状态" FontSize="15" FontWeight="Medium"
+          <TextBlock Text="全部后台同步目录（切换 Claude 会话不会停止同步）" FontSize="15" FontWeight="Medium"
                      Margin="0,18,0,12" />
           <Border Background="{StaticResource BgPrimary}"
                   BorderBrush="{StaticResource BorderSoft}" BorderThickness="1"
                   CornerRadius="8" Padding="4" MaxHeight="250">
             <ListView ItemsSource="{Binding SessionStatuses}" BorderThickness="0"
                       Background="Transparent"
-                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                      ScrollViewer.HorizontalScrollBarVisibility="Auto"
                       ScrollViewer.VerticalScrollBarVisibility="Auto">
               <ListView.View>
                 <GridView>
-                  <GridViewColumn Header="会话" Width="200"
-                                  DisplayMemberBinding="{Binding SessionName}" />
+                  <GridViewColumn Header="本地目录" Width="280"
+                                  DisplayMemberBinding="{Binding LocalPath}" />
+                  <GridViewColumn Header="远端目录" Width="350"
+                                  DisplayMemberBinding="{Binding RemotePath}" />
+                  <GridViewColumn Header="暂停" Width="60"
+                                  DisplayMemberBinding="{Binding Paused}" />
                   <GridViewColumn Header="状态" Width="130"
                                   DisplayMemberBinding="{Binding Status}" />
                   <GridViewColumn Header="周期" Width="70"

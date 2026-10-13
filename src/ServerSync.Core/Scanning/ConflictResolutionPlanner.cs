@@ -6,7 +6,7 @@ namespace ServerSync.Core.Scanning;
 /// 把用户对冲突的选择转换成同步前的目标端准备动作。
 ///
 /// Mutagen v0.18.1 没有可供本应用调用的“按路径 resolve”子命令，
-/// 因此先把不希望保留的目标端条目移入回收站，再让同步会话完成覆盖。
+/// 因此先安全替换目标端文件，再让同步会话确认两端一致。
 /// </summary>
 public static class ConflictResolutionPlanner
 {
@@ -68,7 +68,7 @@ public static class ConflictResolutionPlanner
                     ? null
                     : DateTimeOffset.FromUnixTimeMilliseconds(target.MtimeMs))
             {
-                // 两端均有对象时先移走目标端旧版本；类型互换也由同一动作处理。
+                // 两端均有对象时安全替换目标端旧版本；不支持的目录类型冲突会明确报错。
                 RequiresTargetReset = target is not null,
             });
         }

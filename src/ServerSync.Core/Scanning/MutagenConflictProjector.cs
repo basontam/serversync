@@ -15,7 +15,7 @@ public static class MutagenConflictProjector
 {
     /// <summary>
     /// 执行前将已确认的修改方向交给引擎。首包只建立应用基线，新会话没有该基线；
-    /// 扫描之后也可能才出现引擎冲突。这两种情况都必须先移走目标旧版本，
+    /// 扫描之后也可能才出现引擎冲突。这两种情况都必须先安全替换目标旧版本，
     /// 否则直接 create/flush 会把已确定方向的修改留成双方新增或修改冲突。
     /// </summary>
     public static IReadOnlyList<FileChange> PrepareForExecution(

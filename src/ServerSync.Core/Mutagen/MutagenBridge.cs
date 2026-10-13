@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Security.Cryptography;
+using System.Text;
 using ServerSync.Core.Models;
 using ServerSync.Core.Platform;
 
@@ -123,6 +125,8 @@ public sealed class MutagenBridge(string mutagenPath, ProcessRunner? runner = nu
         WorkMode mode,
         CancellationToken ct = default)
     {
+        var existing = await ListAsync(ct: ct).ConfigureAwait(false);
+        EnsureNoOverlappingSessions(ws, existing);
         var args = BuildCreateArgs(ws, mode);
 
         var r = await _runner.RunAsync(
@@ -170,8 +174,61 @@ public sealed class MutagenBridge(string mutagenPath, ProcessRunner? runner = nu
         return args;
     }
 
-    public static string SessionName(Workspace ws) =>
-        $"serversync-{ws.Id.ToString("N")[..8]}";
+    public static string SessionName(Workspace ws)
+    {
+        var identity = JsonSerializer.Serialize(new[]
+        {
+            ws.SshHost.Trim().ToLowerInvariant(), ws.SshUser ?? "", ws.SshPort?.ToString() ?? "",
+            ws.LocalPath.Trim().Replace('/', '\\').TrimEnd('\\').ToUpperInvariant(),
+            ws.RemotePath.Trim().Replace('\\', '/').TrimEnd('/'),
+        });
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..16].ToLowerInvariant();
+        return $"serversync-{ws.Id:N}-{hash}";
+    }
+
+    public static string SessionTarget(MutagenSession session) =>
+        string.IsNullOrWhiteSpace(session.Name) ? session.Identifier : session.Name;
+
+    /// <summary>当前目录对的会话；不混入同主机其他项目的冲突或暂停状态。</summary>
+    public async Task<List<MutagenSession>> ListForPairAsync(Workspace ws, CancellationToken ct = default) =>
+        (await ListAsync(ws.Id, ct).ConfigureAwait(false))
+            .Where(session => SessionMatchesWorkspace(session, ws)).ToList();
+
+    /// <summary>仅重建当前目录对的过期配置；旧版本会话直接复用，保留引擎基线及暂停状态。</summary>
+    public async Task<List<MutagenSession>> ReconcilePairAsync(Workspace ws, WorkMode mode,
+        CancellationToken ct = default)
+    {
+        var matching = await ListForPairAsync(ws, ct).ConfigureAwait(false);
+        if (matching.Count > 1)
+            throw new InvalidOperationException("当前目录对存在重复同步会话，请先处理重复会话");
+        foreach (var session in matching.Where(s => !SessionMatchesWorkspace(s, ws, mode)).ToList())
+        {
+            var result = await TerminateAsync(SessionTarget(session), ct).ConfigureAwait(false);
+            if (!result.Success) throw new ProcessException($"更新当前目录同步配置失败：{result.Combined}", result);
+            matching.Remove(session);
+        }
+        return matching;
+    }
+
+    /// <summary>防止不同目录对交叉写入同一个目录或其子目录。</summary>
+    public static void EnsureNoOverlappingSessions(Workspace ws, IEnumerable<MutagenSession> sessions)
+    {
+        foreach (var session in sessions)
+        {
+            var local = session.Alpha.Path?.Replace('/', '\\').TrimEnd('\\');
+            var requestedLocal = ws.LocalPath.Replace('/', '\\').TrimEnd('\\');
+            var remote = session.Beta.Path?.TrimEnd('/');
+            var requestedRemote = ws.RemotePath.TrimEnd('/');
+            var sameHost = string.Equals(session.Beta.Host, HostPart(ws.SshHost), StringComparison.OrdinalIgnoreCase);
+            if (Overlaps(local, requestedLocal, '\\', StringComparison.OrdinalIgnoreCase) ||
+                (sameHost && Overlaps(remote, requestedRemote, '/', StringComparison.Ordinal)))
+                throw new InvalidOperationException($"同步目录与已有会话重叠：{SessionTarget(session)}（{session.Alpha.Path} ↔ {session.Beta.Path}），未创建重复会话");
+        }
+
+        static bool Overlaps(string? left, string right, char separator, StringComparison comparison) =>
+            left is not null && (string.Equals(left, right, comparison) ||
+                left.StartsWith(right + separator, comparison) || right.StartsWith(left + separator, comparison));
+    }
 
     public static string RemoteUrl(Workspace ws)
     {
@@ -213,9 +270,12 @@ public sealed class MutagenBridge(string mutagenPath, ProcessRunner? runner = nu
             return false;
         }
 
-        if (!string.IsNullOrWhiteSpace(ws.SshUser) &&
+        var expectedUser = ws.SshUser;
+        if (string.IsNullOrWhiteSpace(expectedUser) && ws.SshHost.Contains('@'))
+            expectedUser = ws.SshHost[..ws.SshHost.LastIndexOf('@')];
+        if (!string.IsNullOrWhiteSpace(expectedUser) &&
             !string.IsNullOrWhiteSpace(session.Beta.User) &&
-            !string.Equals(session.Beta.User, ws.SshUser, StringComparison.OrdinalIgnoreCase))
+            !string.Equals(session.Beta.User, expectedUser, StringComparison.Ordinal))
         {
             return false;
         }

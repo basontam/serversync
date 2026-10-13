@@ -21,7 +21,9 @@ public sealed record WorkspaceSnapshotStatus(
     int ConflictCount,
     int ProblemCount,
     string? CurrentFile,
-    double Progress);
+    double Progress,
+    string? LocalPath = null,
+    string? RemotePath = null);
 
 /// <summary>安全机制触发（Mutagen halt）。</summary>
 public sealed record SafetyHalt(
@@ -229,7 +231,9 @@ public sealed class SessionMonitor : IAsyncDisposable
             ConflictCount: s.ConflictCount,
             ProblemCount: problems,
             CurrentFile: staging?.Path,
-            Progress: staging?.Fraction ?? 0);
+            Progress: staging?.Fraction ?? 0,
+            LocalPath: s.Alpha.Path,
+            RemotePath: $"{s.Beta.Host}:{s.Beta.Path}");
     }
 
     /// <summary>

@@ -29,7 +29,7 @@ public sealed record FileChange(
 
     /// <summary>
     /// 已确认传输方向，但引擎缺少共同基线或仍持有冲突。
-    /// 执行前需要先移走目标端旧文件，再让同步引擎把源端内容补回，
+    /// 执行前需要完整暂存源文件并原子替换目标，不能先删除目标再等待补回，
     /// 否则 Mutagen 仍可能把它判为冲突。
     /// </summary>
     public bool RequiresTargetReset { get; init; }

@@ -74,6 +74,19 @@ public sealed record EndpointAlignmentResult(
 /// </summary>
 public static class EndpointAlignmentVerifier
 {
+    /// <summary>两端同时缺失也不等于传输成功，必须保留计划要求新增或修改的资产。</summary>
+    public static void EnsureExpectedTransfersExist(IEnumerable<FileChange> changes,
+        IReadOnlyDictionary<string, Entry> local, IReadOnlyDictionary<string, Entry> remote)
+    {
+        foreach (var change in changes.Where(c => !c.IsExcluded &&
+                     c.Kind is ChangeKind.Add or ChangeKind.Modify))
+        {
+            if (!local.TryGetValue(change.Path, out var left) || left.IsDir != change.IsDir ||
+                !remote.TryGetValue(change.Path, out var right) || right.IsDir != change.IsDir)
+                throw new IOException($"同步未完成：预期保留的资产缺失或类型改变：{change.Path}；未写入共同基线");
+        }
+    }
+
     public static EndpointAlignmentResult Compare(
         IReadOnlyDictionary<string, Entry> local,
         IReadOnlyDictionary<string, Entry> remote,
