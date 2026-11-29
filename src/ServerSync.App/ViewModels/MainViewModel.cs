@@ -463,7 +463,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (ClaudeSessions.Count == 0) { await RefreshClaudeSessionsCoreAsync(showError: true); }
         if (SelectedWorkspace != ws || IsBusy) { return; }
         var rows = SessionRows(ws, ClaudeSessions);
-        var picker = new ClaudeSessionPicker(rows, ws.ClaudeSessionId) { Owner = Application.Current.MainWindow };
+        var owner = Application.Current.Windows.OfType<MainWindow>()
+            .FirstOrDefault(w => w.IsVisible && ReferenceEquals(w.DataContext, this));
+        var picker = new ClaudeSessionPicker(rows, ws.ClaudeSessionId) { Owner = owner };
         if (picker.ShowDialog() != true || SelectedWorkspace != ws || IsBusy) { return; }
         var id = picker.ConfirmedId;
         SelectedClaudeSession = rows.FirstOrDefault(r => r.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
@@ -526,6 +528,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             SshUser = ws.SshUser, SshPort = ws.SshPort,
             LocalPath = ws.LocalPath, RemotePath = ws.RemotePath,
             ClaudeWorkingDir = ws.ClaudeWorkingDir, ClaudeCommand = ws.ClaudeCommand,
+            RemoteClaudeConfigDir = ws.RemoteClaudeConfigDir,
         };
         var key = SavedConnectionCheck.EndpointKey(target);
         ConnectionLabel = HealthItems.Count > 0 ? "复查中…" : "检查中…";
@@ -550,9 +553,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
             DisplayConnectionCheck(key, check, historical: false);
 
-            // 对齐原版：健康时顺带提示哪个账号 / 哪个目录，需关注时列问题清单
             StatusMessage = health.Health == ConnectionHealth.Healthy
-                ? $"{ws.Name} 就绪（{health.AuthSummary}）"
+                ? $"{ws.Name} {health.Label}"
                 : string.Join("；", health.Items.Where(i => !i.Ok).Select(i => $"{i.Name} {i.Detail}"));
 
             if (showResult)
@@ -1340,7 +1342,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     public string ModeDescription => CurrentMode switch
     {
-        WorkMode.Realtime => "双向安全合并：两端改动自动同步",
+        WorkMode.Realtime => "自动双向同步",
         WorkMode.Manual => "双向安全合并：扫描后手动触发",
         WorkMode.Mirror => "单向镜像：本地内容覆盖到远端",
         _ => "",
@@ -1350,7 +1352,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public string SyncDirectionSummary => CurrentMode switch
     {
         WorkMode.Realtime =>
-            "本地新增/修改 → 远端；远端新增/修改 → 本地；共同基线确认的删除会传播，双端同时修改按最新 mtime 同步；不同文件名按独立路径处理。",
+            "两端都修改了同一文件时，以较新的版本为准。",
         WorkMode.Manual =>
             "扫描清单中的 → 表示本地传到远端，← 表示远端传到本地；删除按共同基线传播，双端同时修改按最新 mtime 决定；不同文件名按独立路径处理。",
         WorkMode.Mirror =>
@@ -1360,7 +1362,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>实时模式保护力度弱于手动模式，UI 必须明示。</summary>
     public string ProtectionHint => CurrentMode == WorkMode.Realtime
-        ? "不同文件名（如 v23、v32）不会按名称猜测替代关系；只有共同基线确认的删除才会传播，无法判断时会列为冲突"
+        ? "按同步记录核实删除，无法确认时标为冲突。"
         : CurrentMode == WorkMode.Manual
             ? "大批删除需要输入目录名确认；不同文件名按独立路径处理，请先核对扫描清单中的方向和删除项"
             : "远端多余内容属于删除项；超过删除保护阈值需要输入目录名确认";

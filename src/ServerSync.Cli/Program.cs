@@ -657,7 +657,11 @@ internal static class Program
             LocalPath = Directory.GetCurrentDirectory(),
         };
 
-        var health = await new HealthService().CheckAsync(ws);
+        var config = new ServerSync.Core.Services.ConfigStore().Load();
+        var saved = config.Workspaces.FirstOrDefault(w =>
+            string.Equals(w.SshHost, ws.SshHost, StringComparison.OrdinalIgnoreCase) &&
+            w.EffectiveClaudePath.TrimEnd('/') == ws.RemotePath.TrimEnd('/'));
+        var health = await new HealthService().CheckAsync(saved ?? ws);
         foreach (var item in health.Items)
         {
             Console.WriteLine($"  {item.Symbol} {item.Name,-8} {item.Detail}");

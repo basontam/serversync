@@ -22,6 +22,8 @@ ServerSync 在 Windows 本地目录与 SSH 远端目录之间同步文件，也�
 
 普通 SSH 主机不需要额外设置。对于受控容器主机，可在启动 ServerSync 前设置 `SERVERSYNC_MANAGED_HOST`（SSH 别名）和 `SERVERSYNC_MANAGED_ROOT`（宿主机绝对路径）。仓库不预置实际主机地址。
 
+使用 `claudeuk` 的工作区可在本地工作区配置中设置 `ClaudeCommand` 为 `claudeuk`，`RemoteRootPath` 为容器内 `/workspace` 对应的宿主机挂载目录，`RemoteClaudeConfigDir` 为 SSH 用户可读的持久化 `.claude` 目录。连接检查通过 Python 3 离线查看 OAuth 记录的有效期，会话列表读取同一目录的历史记录。点击启动并选择已有会话时，ServerSync 优先接回该会话绑定的 tmux，否则调用 `claudeuk --resume <会话 UUID>`。
+
 ## Mutagen 运行时
 
 同步引擎使用 [Mutagen v0.18.1](https://github.com/mutagen-io/mutagen/tree/v0.18.1)。仓库不包含运行时二进制文件。运行应用时，可将 `mutagen.exe` 和同版本的 `mutagen-agents.tar.gz` 放在应用目录的 `runtime\mutagen\` 下；从源码调试时也可以将包含这两个文件的目录加入 PATH。

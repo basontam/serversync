@@ -47,7 +47,10 @@ public static class WorkspacePathMigration
         return ConfiguredManagedRoot.Length > 0 && string.Equals(host, ManagedHost, StringComparison.OrdinalIgnoreCase);
     }
 
-    public static bool UsesManagedRuntime(Workspace ws) => IsManagedHost(ws.SshHost) ||
+    internal static bool IsClaudeUk(string? command) =>
+        command?.Trim() is "claudeuk" or "/usr/local/bin/claudeuk";
+
+    public static bool UsesManagedRuntime(Workspace ws) => IsManagedHost(ws.SshHost) || IsClaudeUk(ws.ClaudeCommand) ||
         string.Equals(ws.ClaudeCommand?.Trim(), ManagedClaudeCommand, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(ws.ClaudeCommand?.Trim(), "/usr/local/bin/" + ManagedClaudeCommand, StringComparison.OrdinalIgnoreCase);
 

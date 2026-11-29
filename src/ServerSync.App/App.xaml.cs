@@ -78,6 +78,7 @@ public partial class App : Application
         if (_mainWindow is null)
         {
             _mainWindow = new MainWindow(_mainVm!);
+            MainWindow = _mainWindow;
             _mainWindow.Closed += (_, _) => _mainWindow = null;
         }
 

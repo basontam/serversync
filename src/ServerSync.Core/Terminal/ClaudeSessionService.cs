@@ -62,7 +62,7 @@ public sealed class ClaudeSessionService(ProcessRunner? runner = null)
         var result = await _runner.RunAsync(
             ssh,
             ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", ws.SshHost,
-                BuildListCommand()],
+                BuildListCommand(ws)],
             TimeSpan.FromSeconds(60),
             ct: ct).ConfigureAwait(false);
 
@@ -77,12 +77,21 @@ public sealed class ClaudeSessionService(ProcessRunner? runner = null)
     /// <summary>
     /// 生成查询命令。存在容器包装器时绝不回退到宿主机；普通主机才直接读取自身 HOME。
     /// </summary>
-    internal static string BuildListCommand()
+    internal static string BuildListCommand(Workspace? ws = null)
     {
         var metadataCommand =
             "if node -e 'process.exit(parseInt(process.versions.node) >= 16 ? 0 : 1)' 2>/dev/null; then node -e " + RemoteScanner.ShellQuote(ReadProbe("session-list.js")) +
             "; elif python3 -c 'import sys; sys.exit(sys.version_info < (3,8))' 2>/dev/null; then python3 -c " + RemoteScanner.ShellQuote(ReadProbe("session-list.py")) +
             "; else " + LegacySessionListCommand + "; fi";
+        var configDir = ws?.RemoteClaudeConfigDir?.Trim();
+        if (!string.IsNullOrEmpty(configDir) || WorkspacePathMigration.IsClaudeUk(ws?.ClaudeCommand))
+        {
+            if (configDir?.StartsWith('/') != true)
+                throw new InvalidOperationException("请配置 SSH 用户可读的远端 Claude 配置目录（绝对路径）。");
+            return "export CLAUDE_CONFIG_DIR=" + RemoteScanner.ShellQuote(configDir) + "; " +
+                "if ! test -r \"$CLAUDE_CONFIG_DIR\" || ! test -x \"$CLAUDE_CONFIG_DIR\"; then " +
+                "echo 'SSH 用户无法读取远端 Claude 配置目录' >&2; exit 1; fi; " + metadataCommand;
+        }
         return "probe=" + RemoteScanner.ShellQuote(metadataCommand) + "; " +
             "if test -x /usr/local/bin/run-managed-claude; then " +
             "if command -v sudo >/dev/null 2>&1; then " +

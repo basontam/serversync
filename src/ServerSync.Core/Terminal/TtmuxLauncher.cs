@@ -195,6 +195,12 @@ public sealed class TtmuxLauncher(
             string.IsNullOrWhiteSpace(remembered.ClaudeWorkingDir) ? remembered.RemotePath :
             $"{remembered.RemotePath.TrimEnd('/')}/{remembered.ClaudeWorkingDir.Trim('/')}";
         var directory = matchingSession?.WorkingDirectory?.Trim();
+        if (WorkspacePathMigration.IsClaudeUk(source.ClaudeCommand) && directory is not null &&
+            directory != "/workspace" && !directory.StartsWith("/workspace/", StringComparison.Ordinal))
+        {
+            // Paths outside the shared mount exist only inside the container.
+            directory = null;
+        }
         // 受控主机的容器把宿主机工作区挂载为 /workspace；不能把容器路径当成宿主机路径。
         if (WorkspacePathMigration.UsesManagedRuntime(source) && directory is not null &&
             (directory == "/workspace" || directory.StartsWith("/workspace/", StringComparison.Ordinal)))
@@ -454,6 +460,10 @@ public sealed class TtmuxLauncher(
         }
 
         var command = Q(claudeCommand);
+        if (WorkspacePathMigration.IsClaudeUk(claudeCommand))
+        {
+            return $"exec {Q(claudeCommand.Trim())}{resume}";
+        }
 
         return
             "if test -x /usr/local/bin/run-managed-claude; then " +

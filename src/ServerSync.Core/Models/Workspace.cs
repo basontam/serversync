@@ -86,6 +86,9 @@ public sealed class Workspace
 
     public string ClaudeCommand { get; set; } = "claude";
 
+    /// <summary>SSH 用户可读的远端 Claude 配置目录。设置后体检只检查此目录的 OAuth 缓存。</summary>
+    public string? RemoteClaudeConfigDir { get; set; }
+
     /// <summary>Claude Code 对话会话 ID；为空时启动新会话。</summary>
     public string ClaudeSessionId { get; set; } = string.Empty;
     public bool SessionPathsPending { get; set; }

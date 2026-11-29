@@ -181,6 +181,20 @@ public class TtmuxMultiSessionTests
     }
 
     [Fact]
+    public void ClaudeUk_ResumesTheSelectedUuidThroughTheHostLauncher()
+    {
+        const string selected = "01234567-89ab-4cde-8fab-0123456789ab";
+        var source = new Workspace { Name = "uk", SshHost = "host", ClaudeCommand = "claudeuk",
+            RemoteRootPath = "/srv/shared", RemotePath = "/srv/shared/other", LocalPath = "" };
+        var launch = TtmuxLauncher.PrepareClaudeLaunch(source, selected,
+            new ClaudeSessionInfo(selected, DateTimeOffset.UtcNow, WorkingDirectory: "/workspace/team/project"));
+        launch.EffectiveClaudePath.Should().Be("/srv/shared/team/project");
+        TtmuxLauncher.BuildClaudeLaunchCommand(launch.ClaudeCommand, launch.ClaudeSessionId)
+            .Should().Be($"exec 'claudeuk' --resume '{selected}'");
+        TtmuxLauncher.BuildRemoteCommand(launch).Should().Contain("attach-session").And.Contain(selected);
+    }
+
+    [Fact]
     public void PrepareLaunch_UsesHistoryWithoutAnySyncDirectory()
     {
         var ws = new Workspace { Name = "服务器", SshHost = "host", LocalPath = "", RemotePath = "" };

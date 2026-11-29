@@ -47,15 +47,20 @@ public sealed record WorkspaceHealth(
 /// <summary>检查结果按实际连接目标保存；会话切换和本地目录变化不使其失效。</summary>
 public sealed record SavedConnectionCheck(DateTimeOffset CheckedAt, WorkspaceHealth Health)
 {
-    public static string EndpointKey(Workspace ws) => JsonSerializer.Serialize(new
+    public static string EndpointKey(Workspace ws)
     {
-        ws.Id,
-        Host = ws.SshHost.Trim(),
-        ws.SshUser,
-        ws.SshPort,
-        Directory = ws.EffectiveClaudePath.TrimEnd('/'),
-        Command = ws.ClaudeCommand.Trim(),
-    });
+        var key = JsonSerializer.Serialize(new
+        {
+            ws.Id,
+            Host = ws.SshHost.Trim(),
+            ws.SshUser,
+            ws.SshPort,
+            Directory = ws.EffectiveClaudePath.TrimEnd('/'),
+            Command = ws.ClaudeCommand.Trim(),
+        });
+        return string.IsNullOrWhiteSpace(ws.RemoteClaudeConfigDir)
+            ? key : key + "\n" + ws.RemoteClaudeConfigDir.Trim();
+    }
 }
 
 /// <summary>
@@ -104,15 +109,15 @@ public sealed class HealthService(ProcessRunner? runner = null)
         // 判定逐条对齐原版 check()：
         var sshOk = sshResult is { Success: true, StdOut: "ok" };
         var dirOk = dirResult is { Success: true };
-        var authOutput = authResult?.Combined ?? "";
-        var authLooksOk = authResult is { Success: true } &&
-                          ContainsLoggedIn(authOutput, "true");
+        var offline = !string.IsNullOrWhiteSpace(ws.RemoteClaudeConfigDir) || WorkspacePathMigration.IsClaudeUk(ws.ClaudeCommand);
+        var authOutput = offline ? "" : authResult?.Combined ?? "";
+        var (authLooksOk, authSummary) = offline
+            ? CachedOAuthStatus(authResult is { Success: true } ? authResult.StdOut : "")
+            : (authResult is { Success: true } && ContainsLoggedIn(authOutput, "true"), ClaudeAuthSummary(authOutput));
         // 原版 ukExitIP 一项恒为空（我们不做），故 health 判定不含它
         var health = sshOk && dirOk && authLooksOk
             ? ConnectionHealth.Healthy
             : sshOk ? ConnectionHealth.Warning : ConnectionHealth.Unavailable;
-
-        var authSummary = ClaudeAuthSummary(authOutput);
 
         var items = new List<HealthCheckItem>
         {
@@ -185,6 +190,16 @@ public sealed class HealthService(ProcessRunner? runner = null)
     /// </summary>
     internal static string BuildClaudeAuthCommand(Workspace ws)
     {
+        if (!string.IsNullOrWhiteSpace(ws.RemoteClaudeConfigDir))
+        {
+            var dir = ws.RemoteClaudeConfigDir.Trim();
+            if (!dir.StartsWith('/')) { return "echo invalid-path"; }
+            return "if command -v python3 >/dev/null 2>&1; then exec python3 -I -c " +
+                RemoteScanner.ShellQuote(CachedOAuthProbe.Replace("\r\n", "\n")) + " " +
+                RemoteScanner.ShellQuote(dir) + "; else echo no-python; fi";
+        }
+
+        if (WorkspacePathMigration.IsClaudeUk(ws.ClaudeCommand)) { return "echo invalid-path"; }
         if (string.Equals(ws.ClaudeCommand.Trim(), "claude-managed", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(ws.ClaudeCommand.Trim(), "/usr/local/bin/claude-managed", StringComparison.OrdinalIgnoreCase))
         {
@@ -206,6 +221,47 @@ public sealed class HealthService(ProcessRunner? runner = null)
             "else echo 'Claude runtime wrapper requires sudo' >&2; exit 78; fi; " +
             $"else {command} auth status; fi";
     }
+
+    // Only a fixed status string leaves the remote host.
+    private const string CachedOAuthProbe = """
+        import json, math, pathlib, sys, time
+
+        def status(directory):
+            try:
+                with (directory / ".credentials.json").open(encoding="utf-8") as f:
+                    data = json.load(f)
+            except FileNotFoundError:
+                return "missing"
+            except OSError:
+                return "unreadable"
+            except ValueError:
+                return "invalid"
+            oauth = data.get("claudeAiOauth") if isinstance(data, dict) else None
+            if not isinstance(oauth, dict) or not isinstance(oauth.get("accessToken"), str) or not oauth["accessToken"].strip():
+                return "no-oauth"
+            expires = oauth.get("expiresAt")
+            if type(expires) not in (int, float) or not math.isfinite(expires) or expires <= 0:
+                return "unknown-expiry"
+            if expires > time.time() * 1000:
+                return "current"
+            return "refresh-needed" if oauth.get("refreshToken") else "expired"
+
+        print(status(pathlib.Path(sys.argv[1])))
+        """;
+
+    internal static (bool Ok, string Detail) CachedOAuthStatus(string status) => status.Trim() switch
+    {
+        "current" => (true, "已找到有效期内的 OAuth 登录记录（离线检查）"),
+        "refresh-needed" => (false, "OAuth 登录记录已到期，需刷新（离线检查）"),
+        "expired" => (false, "OAuth 登录记录已过期（离线检查）"),
+        "unknown-expiry" => (false, "已找到 OAuth 登录记录，有效期未知"),
+        "missing" or "no-oauth" => (false, "指定目录中没有 OAuth 登录记录"),
+        "unreadable" => (false, "SSH 用户无法读取 OAuth 登录记录"),
+        "invalid" => (false, "OAuth 登录记录格式无效"),
+        "invalid-path" => (false, "OAuth 配置目录需使用远端绝对路径"),
+        "no-python" => (false, "远端缺少离线检查所需的 Python 3"),
+        _ => (false, "远端 OAuth 离线检查未完成"),
+    };
 
     /// <summary>提取文本中首个配平的 { ... } 块。</summary>
     public static string? ExtractFirstJson(string text)

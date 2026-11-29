@@ -31,6 +31,33 @@ public class HealthServiceTests
 
     // ---------- ClaudeAuthSummary：对齐原版三态 ----------
 
+    [Fact]
+    public void MountedClaudeProfile_HealthAndHistoryUseTheSameReadOnlyDirectory()
+    {
+        var ws = new Workspace { Name = "container", SshHost = "host", LocalPath = "", RemotePath = "/srv/workspace",
+            ClaudeCommand = "claudeuk", RemoteClaudeConfigDir = "/srv/Claude user's home/.claude" };
+        var key = SavedConnectionCheck.EndpointKey(ws);
+        var auth = HealthService.BuildClaudeAuthCommand(ws);
+        var history = ServerSync.Core.Terminal.ClaudeSessionService.BuildListCommand(ws);
+        foreach (var command in new[] { auth, history })
+        {
+            command.Should().Contain(ServerSync.Core.Scanning.RemoteScanner.ShellQuote(ws.RemoteClaudeConfigDir));
+            command.Should().NotContain("auth status").And.NotContain("sudo ").And.NotContain("exec claudeuk");
+        }
+        ws.RemoteClaudeConfigDir = null;
+        SavedConnectionCheck.EndpointKey(ws).Should().NotBe(key);
+        HealthService.BuildClaudeAuthCommand(ws).Should().NotContain("auth status");
+    }
+
+    [Theory]
+    [InlineData("current", true)]
+    [InlineData("refresh-needed", false)]
+    [InlineData("expired", false)]
+    [InlineData("unreadable", false)]
+    [InlineData("unexpected", false)]
+    public void OfflineStatus_OnlyAcceptsCurrentCredentials(string status, bool ok) =>
+        HealthService.CachedOAuthStatus(status).Ok.Should().Be(ok);
+
     [Theory]
     [InlineData("{\"loggedIn\": true}")]
     [InlineData("{\"loggedIn\":true, \"subscriptionType\": \"\"}")]
