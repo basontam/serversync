@@ -1,6 +1,6 @@
 param(
-    [string]$HostName = 'managed-example',
-    [string]$RemoteFile = '/srv/example/claude/sample-build/release/ttmux-0.4.1-x64-setup.exe'
+    [Parameter(Mandatory)][string]$HostName,
+    [Parameter(Mandatory)][string]$RemoteFile
 )
 
 $ErrorActionPreference = 'Stop'

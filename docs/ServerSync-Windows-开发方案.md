@@ -1,7 +1,7 @@
 # ServerSync for Windows — 开发方案 v4
 
 > **本文只承载决策、权衡、范围与计划。所有代码级内容（数据模型、DDL、接口、算法、命令）见《技术实现规格》。**
-> 参照项目：`ServerSync`（macOS / SwiftUI 菜单栏应用）
+> 参照项目：`同仓库 macOS 分支`（macOS / SwiftUI 菜单栏应用）
 > 版本：v4 · 2026-08-31（需求澄清：核心为实时同步）
 
 ## 文档体系
@@ -39,7 +39,7 @@
 | 项 | 实测结果 | 对方案的影响 |
 |---|---------|-------------|
 | **WSL** | ⚠ **平台装了，但没有发行版**。`wsl.exe` 存在（System32），注册表 `HKLM\...\Lxss` 存在、版本 **2.6.3.0**、安装于 `C:\Program Files\WSL\`；但 Lxss 下**只有 `MSI` 和 `Plugins` 两个子键，无任何发行版 GUID** | WSL 里的 rsync **当前拿不到**。方案不依赖它 |
-| **rsync** | ❌ **全盘没有**。扫过 `Program Files`、`Program Files (x86)`、`C:\Users\example-user`、`C:\tools`、`C:\msys64`、`C:\cygwin64` | **决定性**：必须自研同步引擎 |
+| **rsync** | ❌ **全盘没有**。扫过 `Program Files`、`Program Files (x86)`、`%USERPROFILE%`、`C:\tools`、`C:\msys64`、`C:\cygwin64` | **决定性**：必须自研同步引擎 |
 | **Git for Windows** | ✅ **2.52.0** @ `C:\Program Files\Git`。有 `tar.exe`/`ssh.exe`/`ssh-add.exe`/`unzip.exe`/`bash.exe`；**无 rsync、无 zip** | 提供 tar/ssh 备用路径 |
 | **系统 tar.exe** | ✅ **bsdtar 3.8.4 / libarchive 3.8.4**（System32） | 首包可用 |
 | **tar.zst** | ❌ **不可用**。bsdtar 的 `--zstd` 调**外部 zstd 程序**（实测报 `Child returned status 127`），本机无 zstd | 首包不能默认用 zstd |
@@ -49,7 +49,7 @@
 | **ssh-agent** | ❌ **未运行** | 首跑引导必须处理 |
 | **SSH 主机** | 从用户自己的 SSH 配置读取别名，不预置地址或内部域名 | 工作区可一键导入 |
 | **7-Zip** | ✅ `C:\Program Files\7-Zip`，`7za` 亦在 PATH | zip/7z 兜底 |
-| **ttmux** | ✅ **v0.4.1** @ `C:\Users\example-user\AppData\Local\Programs\ttmux\ttmux.exe`；源码 `D:\example-tool`；已有 Named Pipe IPC | 需求 3 可落地，需小改造（§六） |
+| **ttmux** | ✅ **v0.4.1** @ `%LOCALAPPDATA%\Programs\ttmux\ttmux.exe`；源码 `<ttmux-source>`；已有 Named Pipe IPC | 需求 3 可落地，需小改造（§六） |
 | **Go 工具链** | ❌ 无（PATH 及常见路径均无） | **P0 需先装 Go** 以自建 Mutagen（见 §三） |
 
 > 沙箱注意：`wsl.exe` 与 `reg.exe` 被安全策略黑名单拦截，需改用 PowerShell 注册表提供程序读取。
@@ -239,8 +239,8 @@ Mutagen 三道 best-effort 机制，触发后 **halt 整个会话**等人处理�
 
 ```
 版本       v0.4.1（"AI-native terminal multiplexer for Windows — cmux-inspired"）
-安装       C:\Users\example-user\AppData\Local\Programs\ttmux\ttmux.exe
-源码       D:\example-tool
+安装       %LOCALAPPDATA%\Programs\ttmux\ttmux.exe
+源码       <ttmux-source>
 IPC        Named Pipe \\.\pipe\ttmux，行分隔 JSON-RPC（src/main/socket.ts 已实现）
 CLI        src/cli/ttmux.ts 已设计，但 dist/cli 未构建，package 脚本未串 build:cli
 ```
@@ -381,7 +381,7 @@ macOS 的 `MenuBarExtra(.menu)` 在 Windows 无等价物，映射为：
 
 | 阶段 | 内容 | 产出 | 估时 |
 |------|------|------|------|
-| **P0 环境准备** | ① 装 Go 工具链（构建期约 1.1–1.4GB，完成后可删）<br>② 自建 Mutagen v0.18.1（`slim` 模式，不加 `--sspl`）→ 产物约 100MB 固化入制品库<br>③ 对 `managed-example` 跑通真实实时双向同步<br>④ **验证 `mutagen sync list` 输出可稳定解析**（观测层的地基）<br>⑤ 启动 ssh-agent 并设自动<br>⑥ ttmux 三项改造 | 环境就绪报告 + Mutagen 产物 | 2d |
+| **P0 环境准备** | ① 装 Go 工具链（构建期约 1.1–1.4GB，完成后可删）<br>② 自建 Mutagen v0.18.1（`slim` 模式，不加 `--sspl`）→ 产物约 100MB 固化入制品库<br>③ 对 `example-host` 跑通真实实时双向同步<br>④ **验证 `mutagen sync list` 输出可稳定解析**（观测层的地基）<br>⑤ 启动 ssh-agent 并设自动<br>⑥ ttmux 三项改造 | 环境就绪报告 + Mutagen 产物 | 2d |
 | **P1 引擎封装** | MutagenBridge（进程封装、会话生命周期、配置映射）、SessionMonitor（状态与冲突解析）、ConfigStore、LogStore、WinPath、TtmuxPipeClient | CLI 能创建/暂停/恢复/终止会话并读出状态 | 3–4d |
 | **P2 观测与闸门层** | ActivityRecorder（SQLite 活动流 + 定期基线快照）、SafetyBridge（halt → 确认 → resume/reset）、DiffScanner（SFTP 枚举 + 三方比较，手动模式预览）、DeleteGuard | 三种模式的核心逻辑就绪 | 4–5d |
 | **P3 首包** | 格式探测、tar.gz / zip+manifest、流式与落盘两条路径、原子解压、mtime 还原 | 首包 → 交给 Mutagen 接管增量 | 3d |
@@ -396,7 +396,7 @@ macOS 的 `MenuBarExtra(.menu)` 在 Windows 无等价物，映射为：
 > 注：Mutagen 状态解析是**新的不确定性**——若 `sync list` 输出格式不稳定或缺关键字段，P1 可能超出预估。P0 的第 ④ 项就是为了提前排掉这个风险。
 
 **里程碑**
-- P0 结束：**Mutagen 能对 managed-example 跑通实时双向同步**（最关键的验证点）
+- P0 结束：**Mutagen 能对 example-host 跑通实时双向同步**（最关键的验证点）
 - P1 结束：会话可控、状态可读
 - P2 结束：三种模式逻辑就绪
 - P5 结束：**可自用**

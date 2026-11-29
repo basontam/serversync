@@ -2,7 +2,7 @@
 
 本地目录与远程开发机的双向同步工具，带远程 Claude Code 会话入口。
 
-参照 macOS 版 `ServerSync` 设计，架构决策见 `docs/`。
+参照同仓库的 macOS 版设计，架构决策见 `docs/`。
 
 ## 功能
 
@@ -68,6 +68,12 @@ dotnet run --project src/ServerSync.App
 # 调试 CLI
 src/ServerSync.Cli/bin/Debug/net8.0/sscli.exe doctor
 ```
+
+### 本机部署设置
+
+普通 SSH 主机无需额外设置。新导入的受控容器主机如需指定宿主机挂载根目录，在启动 ServerSync 前设置本机环境变量 `SERVERSYNC_MANAGED_HOST`（SSH 别名）和 `SERVERSYNC_MANAGED_ROOT`（宿主机绝对路径）。仓库不预置实际主机或地址。已有工作区继续使用已保存的启动命令和路径。
+
+测试默认不连接服务器。真实 SSH 联调需要显式设置 `SERVERSYNC_LIVE_SSH=1` 和 `SERVERSYNC_LIVE_HOST`；首包下载测试还需 `SERVERSYNC_LIVE_SOURCE` 指向专用测试 Git 目录。请勿使用生产目录作为测试数据。
 
 ## Mutagen runtime
 

@@ -108,7 +108,7 @@ Mutagen 的模型是：
 - 必须在源码树内运行（脚本有路径校验）
 - `slim`（默认模式）产出：
   - **CLI 仅本机平台**
-  - **agent bundle 含 linux/amd64 + linux/arm64 + darwin(all) + windows/amd64 + freebsd/amd64** ✅ 覆盖我们的 example-host / managed-example
+  - **agent bundle 含 linux/amd64 + linux/arm64 + darwin(all) + windows/amd64 + freebsd/amd64** ✅ 覆盖我们的 example-host / example-host
 - `release` 模式**必须在 macOS 上**跑（macOS agent 需 cgo 支持 FSEvents）——我们只需 `slim`，不受此限
 - 非 macOS 上构建会告警"macOS agents will be built without cgo support"——与我们无关
 

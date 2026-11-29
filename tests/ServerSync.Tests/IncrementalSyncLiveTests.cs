@@ -32,7 +32,7 @@ public sealed class IncrementalSyncLiveTests(ITestOutputHelper output)
         var remoteRoot = "/tmp/serversync-incremental-" + token;
         var ws = new Workspace
         {
-            Name = "增量隔离验证", SshHost = "managed-example",
+            Name = "增量隔离验证", SshHost = LiveSshFactAttribute.Host,
             LocalPath = Path.Combine(root, "local"), RemotePath = remoteRoot,
         };
         var runner = new ProcessRunner();

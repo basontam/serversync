@@ -24,6 +24,8 @@ _*.log
 _*.txt
 _*.py
 *.log
+TestResults/
+*.trx
 
 # 敏感信息
 .env
@@ -34,3 +36,6 @@ id_rsa
 id_ed25519
 *.p12
 *.pfx
+*.ppk
+.npmrc
+.git-credentials

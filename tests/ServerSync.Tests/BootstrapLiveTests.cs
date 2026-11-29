@@ -12,11 +12,13 @@ namespace ServerSync.Tests;
 // 显式启用才连接真实主机，只下载到测试临时目录，不覆盖用户的项目或 Git。
 public sealed class LiveSshFactAttribute : FactAttribute
 {
-    public LiveSshFactAttribute()
+    internal static string Host => Environment.GetEnvironmentVariable("SERVERSYNC_LIVE_HOST") ?? string.Empty;
+    public LiveSshFactAttribute(bool needsSource = false)
     {
-        if (Environment.GetEnvironmentVariable("SERVERSYNC_LIVE_SSH") != "1")
+        if (Environment.GetEnvironmentVariable("SERVERSYNC_LIVE_SSH") != "1" || string.IsNullOrWhiteSpace(Host) ||
+            (needsSource && Environment.GetEnvironmentVariable("SERVERSYNC_LIVE_SOURCE")?.StartsWith('/') != true))
         {
-            Skip = "设置 SERVERSYNC_LIVE_SSH=1 后运行真实 SSH 首包验证";
+            Skip = "真实 SSH 验证需要显式启用并提供测试主机；首包验证还需指定源目录";
         }
     }
 }
@@ -28,15 +30,15 @@ public class BootstrapLiveTests(ITestOutputHelper output)
         public void Report(BootstrapProgress value) => report(value);
     }
 
-    [LiveSshFact]
+    [LiveSshFact(needsSource: true)]
     public async Task Pull_DownloadThenExtractAndStreamBothAlignAfterRepeatedDownload()
     {
         var root = Path.Combine(Path.GetTempPath(), "serversync-live-" + Guid.NewGuid().ToString("N"));
         var local = Path.Combine(root, "download");
         var ws = new Workspace
         {
-            Name = "首包隔离验证", SshHost = "managed-example", LocalPath = local,
-            RemotePath = "/srv/example/claude/sample-build",
+            Name = "首包隔离验证", SshHost = LiveSshFactAttribute.Host, LocalPath = local,
+            RemotePath = Environment.GetEnvironmentVariable("SERVERSYNC_LIVE_SOURCE")!,
         };
         // 测试仅排除大体积编译产物；项目源码和完整 .git 都参与真实下载核验。
         ws.ExcludeRules.Add("release");

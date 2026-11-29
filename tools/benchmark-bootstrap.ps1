@@ -1,6 +1,6 @@
 param(
-    [string]$HostName = 'managed-example',
-    [string]$RemoteFile = '/srv/example/claude/sample-build/release/ttmux-win32-x64/resources/app.asar',
+    [Parameter(Mandatory)][string]$HostName,
+    [Parameter(Mandatory)][string]$RemoteFile,
     [int]$SampleMiB = 64
 )
 

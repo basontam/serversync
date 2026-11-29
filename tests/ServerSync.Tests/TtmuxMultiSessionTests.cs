@@ -239,9 +239,10 @@ public class TtmuxMultiSessionTests
     [Theory]
     [InlineData("/workspace", "/srv/example")]
     [InlineData("/workspace/claude/project", "/srv/example/claude/project")]
-    public void PrepareLaunch_MapsManagedContainerCwdToHostMount(string container, string host)
+    public void PrepareLaunch_MapsManagedHostContainerCwdToHostMount(string container, string host)
     {
-        var ws = new Workspace { Name = "服务器", SshHost = "managed-example", LocalPath = "", RemotePath = "" };
+        var ws = new Workspace { Name = "服务器", SshHost = "fixture-host", LocalPath = "", RemotePath = "",
+            RemoteRootPath = "/srv/example", ClaudeCommand = "claude-managed" };
         var launch = TtmuxLauncher.PrepareClaudeLaunch(ws, "session-b",
             new ClaudeSessionInfo("session-b", DateTimeOffset.UtcNow, WorkingDirectory: container));
         launch.RemotePath.Should().Be(host);

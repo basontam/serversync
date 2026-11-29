@@ -237,7 +237,7 @@ public class MutagenJsonParserTests
     // 这是契约测试的核心 —— 升级 Mutagen 后若此测试失败，说明格式变了。
     // ================================================================
 
-    /// <summary>实测样本：稳定同步态（status=watching）。</summary>
+    /// <summary>脱敏样本：稳定同步态（status=watching）。</summary>
     private const string RealSampleWatching = """
     [{"identifier":"sync_synthetic_fixture_001","version":1,
       "creationTime":"2000-01-01T00:00:00Z","creatingVersion":"0.18.1",
@@ -254,7 +254,7 @@ public class MutagenJsonParserTests
       "paused":false,"status":"watching","successfulCycles":3}]
     """;
 
-    /// <summary>实测样本：同步进行中（status=transitioning，beta 统计字段尚缺失）。</summary>
+    /// <summary>脱敏样本：同步进行中（status=transitioning，beta 统计字段尚缺失）。</summary>
     private const string RealSampleTransitioning = """
     [{"identifier":"sync_synthetic_fixture_001","version":1,
       "creationTime":"2000-01-01T00:00:00Z","creatingVersion":"0.18.1",

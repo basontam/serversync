@@ -881,14 +881,16 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         try
         {
-            var isManaged = WorkspacePathMigration.IsManagedHost(workspace.SshHost);
-            var root = isManaged
-                ? WorkspacePathMigration.KnownManagedRoot
-                : await new RemoteRootProbe()
+            var managedRoot = WorkspacePathMigration.ManagedRootFor(workspace);
+            if (managedRoot is null && WorkspacePathMigration.UsesManagedRuntime(workspace))
+            {
+                throw new InvalidOperationException("请配置受控工作区在 SSH 主机上的根目录；不会把登录用户的主目录当作容器挂载点。");
+            }
+            var root = managedRoot ?? await new RemoteRootProbe()
                     .DetectAsync(workspace, ct: probeCts.Token)
                     .ConfigureAwait(true);
 
-            var replaceLegacyDefault = autoUpdateDefault && !isManaged &&
+            var replaceLegacyDefault = autoUpdateDefault && !WorkspacePathMigration.UsesManagedRuntime(workspace) &&
                 string.IsNullOrWhiteSpace(workspace.RemoteRootPath) &&
                 IsLegacySharedDefault(workspace.RemotePath);
 
@@ -958,14 +960,15 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private static bool IsLegacySharedDefault(string path)
     {
+        if (WorkspacePathMigration.ConfiguredManagedRoot.Length == 0) { return false; }
         var normalized = path.TrimEnd('/');
         return string.Equals(
                    normalized,
-                   WorkspacePathMigration.KnownManagedRoot,
+                   WorkspacePathMigration.ConfiguredManagedRoot,
                    StringComparison.OrdinalIgnoreCase) ||
                string.Equals(
                    normalized,
-                   $"{WorkspacePathMigration.KnownManagedRoot}/claude",
+                   $"{WorkspacePathMigration.ConfiguredManagedRoot}/claude",
                    StringComparison.OrdinalIgnoreCase);
     }
 
@@ -1310,8 +1313,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             _ = DetectRemoteRootCoreAsync(
                 value, autoUpdateDefault: true, showError: false);
 
-            // 只有 managed-example 的 Claude 在受控容器里，切换到其它主机不假设其安装了 Claude。
-            if (WorkspacePathMigration.IsManagedHost(value.SshHost))
+            // 只有 受控主机的 Claude 在受控容器里，切换到其它主机不假设其安装了 Claude。
+            if (WorkspacePathMigration.UsesManagedRuntime(value))
             {
                 _ = RefreshClaudeSessionsCoreAsync(showError: false);
             }
@@ -2699,8 +2702,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             {
                 if (WorkspacePathMigration.IsManagedHost(host))
                 {
-                    // managed-example 的 Claude 运行在受控容器里，SSH 外层 Home 不是工作区根。
-                    detectedRoots[host] = WorkspacePathMigration.KnownManagedRoot;
+                    // 受控主机的 Claude 运行在受控容器里，SSH 外层 Home 不是工作区根。
+                    detectedRoots[host] = WorkspacePathMigration.ConfiguredManagedRoot;
                     continue;
                 }
 

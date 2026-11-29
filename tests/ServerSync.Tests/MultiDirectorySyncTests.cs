@@ -81,6 +81,7 @@ public sealed class MultiDirectorySyncTests(ITestOutputHelper output)
         var id = Guid.NewGuid();
         var a = WorkspaceFor(id, Path.Combine(root, "a"), remoteRoot + "/a");
         var b = WorkspaceFor(id, Path.Combine(root, "b"), remoteRoot + "/b");
+        a.SshHost = b.SshHost = LiveSshFactAttribute.Host;
         var runner = new ProcessRunner();
         var mutagen = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
             "../../../../../runtime/mutagen/mutagen.exe"));
@@ -88,7 +89,7 @@ public sealed class MultiDirectorySyncTests(ITestOutputHelper output)
         async Task Remote(string command)
         {
             var result = await runner.RunAsync(ToolLocator.FindSsh()!,
-                ["-o", "BatchMode=yes", "managed-example", command], TimeSpan.FromSeconds(30));
+                ["-o", "BatchMode=yes", a.SshHost, command], TimeSpan.FromSeconds(30));
             result.Success.Should().BeTrue(result.Combined);
         }
         async Task WaitFor(string path, string content)

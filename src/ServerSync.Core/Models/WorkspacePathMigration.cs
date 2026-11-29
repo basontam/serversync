@@ -6,13 +6,18 @@ namespace ServerSync.Core.Models;
 /// <summary>兼容早期配置格式的远端工作区路径迁移。</summary>
 public static class WorkspacePathMigration
 {
-    public const string KnownManagedRoot = "/srv/example";
-
-    private const string LegacyRoot = KnownManagedRoot;
+    public static string ConfiguredManagedRoot
+    {
+        get
+        {
+            var root = Environment.GetEnvironmentVariable("SERVERSYNC_MANAGED_ROOT")?.Trim().TrimEnd('/');
+            return root?.StartsWith('/') == true && !string.IsNullOrWhiteSpace(ManagedHost) ? root : string.Empty;
+        }
+    }
 
     private const string DefaultClaudeFolder = "claude";
 
-    private const string ManagedHost = "managed-example";
+    private static string? ManagedHost => Environment.GetEnvironmentVariable("SERVERSYNC_MANAGED_HOST")?.Trim();
 
     private const string ManagedClaudeCommand = "claude-managed";
 
@@ -29,7 +34,7 @@ public static class WorkspacePathMigration
         return cleaned.Length == 0 ? "workspace" : cleaned;
     }
 
-    /// <summary>判断 SSH 主机是否是需要特殊容器路径的 managed-example。</summary>
+    /// <summary>判断 SSH 主机是否是需要特殊容器路径的 受控主机。</summary>
     public static bool IsManagedHost(string raw)
     {
         var host = raw.Trim();
@@ -39,21 +44,37 @@ public static class WorkspacePathMigration
             host = host[(at + 1)..];
         }
 
-        return string.Equals(host, ManagedHost, StringComparison.OrdinalIgnoreCase);
+        return ConfiguredManagedRoot.Length > 0 && string.Equals(host, ManagedHost, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool UsesManagedRuntime(Workspace ws) => IsManagedHost(ws.SshHost) ||
+        string.Equals(ws.ClaudeCommand?.Trim(), ManagedClaudeCommand, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(ws.ClaudeCommand?.Trim(), "/usr/local/bin/" + ManagedClaudeCommand, StringComparison.OrdinalIgnoreCase);
+
+    public static string? ManagedRootFor(Workspace ws)
+    {
+        if (IsManagedHost(ws.SshHost)) { return ConfiguredManagedRoot; }
+        if (!UsesManagedRuntime(ws)) { return null; }
+        // Old profiles already store the host mount. Do not infer it from an SSH alias.
+        var saved = ws.RemoteRootPath?.TrimEnd('/');
+        if (saved?.StartsWith('/') == true) { return saved; }
+        var path = ws.RemotePath.TrimEnd('/') + "/";
+        var subdir = path.IndexOf("/claude/", StringComparison.Ordinal);
+        return path.StartsWith('/') && subdir > 0 ? path[..subdir] : null;
     }
 
     /// <summary>
-    /// 返回用于浏览的远端根目录。managed-example 的 Claude 容器路径是已知特殊配置，
+    /// 返回用于浏览的远端根目录。受控主机的 Claude 容器路径是已知特殊配置，
     /// 其它主机必须使用 SSH 探测结果，不在这里猜测 Linux 目录。
     /// </summary>
     public static string DefaultRemoteRoot(string remoteRoot, string sshHost) =>
-        IsManagedHost(sshHost) ? LegacyRoot : NormalizeRoot(remoteRoot);
+        IsManagedHost(sshHost) ? ConfiguredManagedRoot : NormalizeRoot(remoteRoot);
 
-    /// <summary>拼接 managed-example 预置使用的 Claude 远端目录。</summary>
+    /// <summary>拼接受控主机的 Claude 远端目录。</summary>
     internal static string DefaultClaudePath(string remoteRoot) =>
         $"{remoteRoot.TrimEnd('/')}/{DefaultClaudeFolder}";
 
-    /// <summary>返回工作区导入时使用的 Claude 入口；managed-example 必须使用受控容器快捷命令。</summary>
+    /// <summary>返回工作区导入时使用的 Claude 入口；受控主机必须使用受控容器快捷命令。</summary>
     internal static string DefaultClaudeCommand(string sshHost) =>
         IsManagedHost(sshHost) ? ManagedClaudeCommand : "claude";
 
@@ -101,12 +122,12 @@ public static class WorkspacePathMigration
 
     /// <summary>
     /// 生成 SSH 主机导入时的默认远端路径。
-    /// managed-example 使用已有的 Claude 根目录；其它主机只落到 workspace 根目录，
+    /// 受控主机使用已有的 Claude 根目录；其它主机只落到 workspace 根目录，
     /// 由用户通过远端目录选择功能决定具体项目目录。
     /// </summary>
     internal static string DefaultRemotePath(string remoteRoot, string sshHost) =>
         IsManagedHost(sshHost)
-            ? DefaultClaudePath(LegacyRoot)
+            ? DefaultClaudePath(ConfiguredManagedRoot)
             : NormalizeRoot(remoteRoot);
 
     private static string NormalizeRoot(string path)
@@ -116,13 +137,14 @@ public static class WorkspacePathMigration
     }
 
     /// <summary>
-    /// 清理早期默认路径：managed-example 保留 claude 子目录，其它主机回到 workspace 根目录。
+    /// 清理早期默认路径：受控主机保留 claude 子目录，其它主机回到 workspace 根目录。
     /// 只处理已知默认根下的生成路径，不改动用户自定义的其他远端路径。
     /// </summary>
     internal static bool Apply(AppConfig config)
     {
         var changed = false;
-        var sharedClaudePath = DefaultClaudePath(LegacyRoot);
+        var legacyRoot = ConfiguredManagedRoot;
+        var sharedClaudePath = DefaultClaudePath(legacyRoot);
 
         foreach (var ws in config.Workspaces)
         {
@@ -134,8 +156,8 @@ public static class WorkspacePathMigration
 
             var remote = ws.RemotePath.TrimEnd('/');
             var hostFolder = SafeHostFolder(ws.SshHost);
-            var isManaged = IsManagedHost(ws.SshHost);
-            var hostDefaultPath = $"{LegacyRoot}/{hostFolder}";
+            var isManaged = UsesManagedRuntime(ws);
+            var hostDefaultPath = $"{legacyRoot}/{hostFolder}";
             var isMistakenHostPath =
                 (string.Equals(remote, hostDefaultPath, StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(
@@ -143,9 +165,9 @@ public static class WorkspacePathMigration
                      StringComparison.OrdinalIgnoreCase)) &&
                 !string.Equals(hostFolder, DefaultClaudeFolder, StringComparison.OrdinalIgnoreCase);
             var isSharedClaudePath = string.Equals(remote, sharedClaudePath, StringComparison.OrdinalIgnoreCase);
-            var isLegacyRoot = string.Equals(remote, LegacyRoot, StringComparison.OrdinalIgnoreCase);
+            var isLegacyRoot = string.Equals(remote, legacyRoot, StringComparison.OrdinalIgnoreCase);
             var shouldNormalizeDefault =
-                isMistakenHostPath || isSharedClaudePath || isLegacyRoot;
+                legacyRoot.Length > 0 && (isMistakenHostPath || isSharedClaudePath || isLegacyRoot);
 
             if (isManaged &&
                 (string.IsNullOrWhiteSpace(ws.ClaudeCommand) ||
@@ -166,7 +188,7 @@ public static class WorkspacePathMigration
                 (string.IsNullOrWhiteSpace(ws.ClaudeWorkingDir) ||
                  string.Equals(ws.ClaudeWorkingDir, DefaultClaudeFolder, StringComparison.OrdinalIgnoreCase)))
             {
-                var expected = isManaged ? sharedClaudePath : LegacyRoot;
+                var expected = isManaged ? sharedClaudePath : legacyRoot;
                 if (!string.Equals(ws.RemotePath.TrimEnd('/'), expected, StringComparison.OrdinalIgnoreCase) ||
                     !string.IsNullOrEmpty(ws.ClaudeWorkingDir))
                 {

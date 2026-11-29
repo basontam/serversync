@@ -1164,7 +1164,7 @@ CREATE INDEX idx_history_time ON history(occurred_at DESC);
 {"id": 1700000000, "error": {"code": -32003, "message": "workspace not found"}}
 ```
 
-### 7.2 现有方法（`D:\example-tool\src\main\socket.ts` 已实现）
+### 7.2 现有方法（`<ttmux-source>\src\main\socket.ts` 已实现）
 
 | method | params | result |
 |--------|--------|--------|
@@ -1518,7 +1518,7 @@ public enum SyncErrorCode
 **抽象层**：`ISftpClient` 接口包装 `SSH.NET`，单测与冒烟用 `FakeSftpClient`（内存文件系统）。
 
 **真实端点方案**（三选一，按推荐度）：
-1. **复用你已有的 `managed-example`** —— 在上面建 `~/serversync-itest/` 沙箱目录，跑真实 SFTP 往返。**推荐**，零额外部署
+1. **复用你已有的 `example-host`** —— 在上面建 `~/serversync-itest/` 沙箱目录，跑真实 SFTP 往返。**推荐**，零额外部署
 2. 启用 Windows 自带的 OpenSSH Server（`Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0`），本机对本机测
 3. Docker 起 `linuxserver/openssh-server`（服务器上已有 Docker 环境时用）
 

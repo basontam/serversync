@@ -99,7 +99,7 @@ public class HealthServiceTests
     }
 
     [Fact]
-    public void AuthCommand_ManagedManagedLauncherUsesTheSameContainerWrapper()
+    public void AuthCommand_ManagedHostManagedLauncherUsesTheSameContainerWrapper()
     {
         var ws = new Workspace
         {

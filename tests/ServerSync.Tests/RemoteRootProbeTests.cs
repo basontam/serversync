@@ -35,6 +35,6 @@ public class RemoteRootProbeTests
         command.Should().Contain("${HOME:-}");
         command.Should().Contain("pwd -P");
         command.ToLowerInvariant().Should().NotContain("claude");
-        command.Should().NotContain("/srv/example-runtime");
+        command.Should().NotContain("/srv/example");
     }
 }

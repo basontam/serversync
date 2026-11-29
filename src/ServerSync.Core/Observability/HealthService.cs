@@ -180,7 +180,7 @@ public sealed class HealthService(ProcessRunner? runner = null)
     /// <summary>
     /// 构造 Claude 登录检查命令。
     ///
-    /// 常规主机直接执行 Claude；managed-example 使用 claude-managed 对应的受控容器入口，
+    /// 常规主机直接执行 Claude；受控主机使用 claude-managed 对应的受控容器入口，
     /// 才能读取容器内保存的登录凭据。包装器不存在时仍保留普通主机的直接执行路径。
     /// </summary>
     internal static string BuildClaudeAuthCommand(Workspace ws)
@@ -195,7 +195,7 @@ public sealed class HealthService(ProcessRunner? runner = null)
                 "if command -v sudo >/dev/null 2>&1; then " +
                 "sudo -n /usr/local/bin/run-managed-claude claude auth status; " +
                 "else echo 'Claude runtime wrapper requires sudo' >&2; exit 78; fi; " +
-                "else echo '未找到 managed-example 的 claude-managed 入口' >&2; exit 127; fi";
+                "else echo '未找到 受控主机的 claude-managed 入口' >&2; exit 127; fi";
         }
 
         var command = RemoteScanner.ShellQuote(ws.ClaudeCommand);

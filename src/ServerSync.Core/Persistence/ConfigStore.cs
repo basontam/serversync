@@ -166,7 +166,7 @@ public sealed class WorkspaceRepository(ConfigStore store)
     /// <summary>
     /// 从 ~/.ssh/config 的主机别名生成工作区草稿。
     /// 已存在同名工作区的主机跳过。
-    /// 未显式指定子目录时，managed-example 的远端路径 = {remoteRoot}/claude，
+    /// 未显式指定子目录时，受控主机的远端路径 = {remoteRoot}/claude，
     /// 其它主机的远端路径 = {remoteRoot} 根目录，由用户再选择具体项目目录。
     /// 本地路径和 tmux 会话仍按主机区分。
     /// RemotePath 同时作为同步根和 Claude 工作目录，不再隐式追加其它主机目录。
@@ -209,7 +209,7 @@ public sealed class WorkspaceRepository(ConfigStore store)
                 SshHost = host,
                 LocalPath = Path.Combine(localRoot, folder),
                 RemoteRootPath = browseRoot,
-                // managed-example 预置已有 Claude 根目录，其它主机从 SSH 探测的根目录开始选择。
+                // 受控主机预置已有 Claude 根目录，其它主机从 SSH 探测的根目录开始选择。
                 RemotePath = remotePath,
                 // 留空表示按主机和远端同步目录自动生成，避免同一主机的项目共用会话。
                 RemoteSessionId = string.Empty,

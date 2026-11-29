@@ -195,11 +195,12 @@ public sealed class TtmuxLauncher(
             string.IsNullOrWhiteSpace(remembered.ClaudeWorkingDir) ? remembered.RemotePath :
             $"{remembered.RemotePath.TrimEnd('/')}/{remembered.ClaudeWorkingDir.Trim('/')}";
         var directory = matchingSession?.WorkingDirectory?.Trim();
-        // managed-example 的容器把宿主机工作区挂载为 /workspace；不能把容器路径当成宿主机路径。
-        if (WorkspacePathMigration.IsManagedHost(source.SshHost) && directory is not null &&
+        // 受控主机的容器把宿主机工作区挂载为 /workspace；不能把容器路径当成宿主机路径。
+        if (WorkspacePathMigration.UsesManagedRuntime(source) && directory is not null &&
             (directory == "/workspace" || directory.StartsWith("/workspace/", StringComparison.Ordinal)))
         {
-            directory = WorkspacePathMigration.KnownManagedRoot + directory["/workspace".Length..];
+            directory = WorkspacePathMigration.ManagedRootFor(source) is { } mount
+                ? mount + directory["/workspace".Length..] : null;
         }
         if (string.IsNullOrWhiteSpace(directory))
         {
@@ -428,7 +429,7 @@ public sealed class TtmuxLauncher(
 
     /// <summary>
     /// 构造远端 Claude 启动命令。
-    /// managed-example 等受控主机需要通过 run-managed-claude 才能进入已登录的容器；
+    /// 受控主机需要通过 run-managed-claude 才能进入已登录的容器；
     /// 普通主机没有该包装器时直接执行 Claude。
     /// </summary>
     internal static string BuildClaudeLaunchCommand(
@@ -439,7 +440,7 @@ public sealed class TtmuxLauncher(
             ? string.Empty
             : $" --resume {Q(claudeSessionId.Trim())}";
 
-        // managed-example 的 claude-managed 是远端主机上的受控容器入口脚本，不能在容器内
+        // 受控主机的 claude-managed 是远端主机上的受控容器入口脚本，不能在容器内
         // 直接查找同名命令，也不能绕过它改用裸 claude。
         if (string.Equals(claudeCommand.Trim(), "claude-managed", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(claudeCommand.Trim(), "/usr/local/bin/claude-managed", StringComparison.OrdinalIgnoreCase))
@@ -447,7 +448,7 @@ public sealed class TtmuxLauncher(
             return
                 "if test -x /usr/local/bin/claude-managed; then " +
                 $"exec /usr/local/bin/claude-managed{resume}; " +
-                "else echo '未找到 managed-example 的 claude-managed 入口' >&2; exit 127; fi";
+                "else echo '未找到 受控主机的 claude-managed 入口' >&2; exit 127; fi";
         }
 
         var command = Q(claudeCommand);

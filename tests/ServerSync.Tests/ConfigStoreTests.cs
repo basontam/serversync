@@ -8,8 +8,42 @@ using Xunit;
 
 namespace ServerSync.Tests;
 
+[CollectionDefinition("Managed host configuration", DisableParallelization = true)]
+public sealed class ManagedHostConfigurationCollection { }
+
+[Collection("Managed host configuration")]
 public class ConfigStoreTests
 {
+    private sealed class ManagedExample : IDisposable
+    {
+        private readonly string? _host = Environment.GetEnvironmentVariable("SERVERSYNC_MANAGED_HOST");
+        private readonly string? _root = Environment.GetEnvironmentVariable("SERVERSYNC_MANAGED_ROOT");
+
+        public ManagedExample(bool configured = true)
+        {
+            Environment.SetEnvironmentVariable("SERVERSYNC_MANAGED_HOST", configured ? "managed-example" : null);
+            Environment.SetEnvironmentVariable("SERVERSYNC_MANAGED_ROOT", configured ? "/srv/example" : null);
+        }
+
+        public void Dispose()
+        {
+            Environment.SetEnvironmentVariable("SERVERSYNC_MANAGED_HOST", _host);
+            Environment.SetEnvironmentVariable("SERVERSYNC_MANAGED_ROOT", _root);
+        }
+    }
+
+    [Fact]
+    public void WithoutLocalProfile_NoHostIsSpecialAndExistingRuntimeKeepsItsPaths()
+    {
+        using var profile = new ManagedExample(false);
+        WorkspacePathMigration.IsManagedHost("managed-example").Should().BeFalse();
+        var ws = new Workspace { Name = "old", SshHost = "saved-alias", ClaudeCommand = "claude-managed",
+            RemotePath = "/srv/example/claude/project", LocalPath = "local" };
+        WorkspacePathMigration.ManagedRootFor(ws).Should().Be("/srv/example");
+        WorkspacePathMigration.Apply(new AppConfig { Workspaces = [ws] });
+        ws.RemotePath.Should().Be("/srv/example/claude/project");
+    }
+
     private static WorkspaceRepoFixture NewFixture() => new();
 
     private sealed class WorkspaceRepoFixture : IDisposable
@@ -33,7 +67,7 @@ public class ConfigStoreTests
     }
 
     [Fact]
-    public void BuildDraftsFromSshConfig_NonManagedDefaultsToWorkspaceRoot()
+    public void BuildDraftsFromSshConfig_NonManagedHostDefaultsToWorkspaceRoot()
     {
         using var f = NewFixture();
         var drafts = f.Repo.BuildDraftsFromSshConfig(
@@ -45,7 +79,7 @@ public class ConfigStoreTests
         var ws = drafts[0];
         ws.Name.Should().Be("example-host");
         ws.SshHost.Should().Be("example-host");
-        ws.LocalPath.Should().Be(@"C:\Users\example-user\ServerSync\example-host");
+        ws.LocalPath.Should().Be(Path.Combine(@"C:\Users\example-user\ServerSync", "example-host"));
 
         // 非 managed-example 主机从 workspace 根目录开始，由用户再选择具体项目目录。
         ws.RemotePath.Should().Be("/srv/example");
@@ -175,8 +209,9 @@ public class ConfigStoreTests
     }
 
     [Fact]
-    public void BuildDraftsFromSshConfig_ManagedUsesClaudeRoot_OtherHostsUseWorkspaceRoot()
+    public void BuildDraftsFromSshConfig_ManagedHostUsesClaudeRoot_OtherHostsUseWorkspaceRoot()
     {
+        using var profile = new ManagedExample();
         using var f = NewFixture();
 
         var drafts = f.Repo.BuildDraftsFromSshConfig(
@@ -188,13 +223,14 @@ public class ConfigStoreTests
             "/srv/example/claude",
             "/srv/example");
         drafts.Select(ws => ws.LocalPath).Should().Equal(
-            @"C:\Users\example-user\ServerSync\managed-example",
-            @"C:\Users\example-user\ServerSync\example-secondary");
+            Path.Combine(@"C:\Users\example-user\ServerSync", "managed-example"),
+            Path.Combine(@"C:\Users\example-user\ServerSync", "example-secondary"));
     }
 
     [Fact]
     public void BuildDraftsFromSshConfig_UsesDetectedRootPerHost()
     {
+        using var profile = new ManagedExample();
         using var f = NewFixture();
         var roots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -219,6 +255,7 @@ public class ConfigStoreTests
     [Fact]
     public void MigrateLegacyWorkspacePaths_RemovesImplicitClaudeSuffix()
     {
+        using var profile = new ManagedExample();
         var config = new AppConfig
         {
             Workspaces =
@@ -313,6 +350,7 @@ public class ConfigStoreTests
     [Fact]
     public void ActiveWorkspaceRepository_MigratesLegacyWorkspacePaths()
     {
+        using var profile = new ManagedExample();
         var dir = Path.Combine(Path.GetTempPath(), $"ssactivecfg-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
 

@@ -651,7 +651,7 @@ public class TtmuxLauncherTests
     }
 
     [Fact]
-    public void BuildRemoteCommand_UsesImportedManagedPathWithoutSuffix()
+    public void BuildRemoteCommand_UsesImportedManagedHostPathWithoutSuffix()
     {
         // 模拟 managed-example 的真实配置：目录已经是 /workspace/managed-example。
         var ws = Ws();
@@ -689,7 +689,7 @@ public class TtmuxLauncherTests
     }
 
     [Fact]
-    public void BuildClaudeLaunchCommand_UsesManagedManagedLauncherEntrypoint()
+    public void BuildClaudeLaunchCommand_UsesManagedHostManagedLauncherEntrypoint()
     {
         var command = TtmuxLauncher.BuildClaudeLaunchCommand("claude-managed", "abc-123");
 

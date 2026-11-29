@@ -260,7 +260,7 @@ public sealed class WorkspaceRepository
                 SshHost = host,
                 LocalPath = Path.Combine(localRootTemplate, safeName),
                 RemoteRootPath = browseRoot,
-                // managed-example 预置已有 Claude 根目录，其它主机从 SSH 探测的根目录开始选择。
+                // 受控主机预置已有 Claude 根目录，其它主机从 SSH 探测的根目录开始选择。
                 RemotePath = WorkspacePathMigration.DefaultRemotePath(browseRoot, host),
                 // 留空表示按主机和远端同步目录自动生成，避免同一主机的项目共用会话。
                 RemoteSessionId = string.Empty,
@@ -273,8 +273,7 @@ public sealed class WorkspaceRepository
 
     /// <summary>
     /// 迁移早期 Windows 版把主机名误写成远端目录的配置，
-    /// managed-example 恢复为 /srv/example/claude，其它主机恢复为
-    /// /srv/example 根目录。
+    /// 受控主机使用本机配置的根目录，其它主机使用探测根目录。
     /// </summary>
     internal static bool MigrateLegacyWorkspacePaths(AppConfig config) =>
         WorkspacePathMigration.Apply(config);
