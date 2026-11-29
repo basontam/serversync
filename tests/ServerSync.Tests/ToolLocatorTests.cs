@@ -56,4 +56,40 @@ public sealed class ToolLocatorTests
         Directory.CreateDirectory(root);
         return root;
     }
+
+    [Theory]
+    [InlineData(true, true, true, "configured")]
+    [InlineData(false, true, true, "beside")]
+    [InlineData(false, false, true, "unpacked")]
+    [InlineData(false, false, false, "installed")]
+    public void FindTtmux_PrefersConfiguredThenPortableBeforeInstalled(
+        bool configuredExists, bool besideExists, bool unpackedExists, string expected)
+    {
+        var root = Directory.CreateTempSubdirectory("ssttmux-");
+        try
+        {
+            var app = root.CreateSubdirectory("Portable tools");
+            var candidates = new Dictionary<string, string>
+            {
+                ["configured"] = Path.Combine(root.FullName, "ttmux.exe"),
+                ["beside"] = Path.Combine(app.FullName, "ttmux.exe"),
+                ["unpacked"] = Path.Combine(app.CreateSubdirectory("ttmux-win32-x64").FullName, "ttmux.exe"),
+                ["installed"] = Path.Combine(root.FullName, "installed", "ttmux.exe"),
+            };
+            if (configuredExists) { File.WriteAllText(candidates["configured"], ""); }
+            if (besideExists) { File.WriteAllText(candidates["beside"], ""); }
+            if (unpackedExists) { File.WriteAllText(candidates["unpacked"], ""); }
+
+            var fallbackCalls = 0;
+            var actual = ToolLocator.FindTtmux(candidates["configured"], app.FullName, () =>
+            {
+                fallbackCalls++;
+                return candidates["installed"];
+            });
+
+            actual.Should().Be(candidates[expected]);
+            fallbackCalls.Should().Be(expected == "installed" ? 1 : 0);
+        }
+        finally { root.Delete(recursive: true); }
+    }
 }

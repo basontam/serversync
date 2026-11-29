@@ -28,14 +28,22 @@ public static class ToolLocator
         return candidates.FirstOrDefault(IsUsable);
     }
 
-    public static string? FindTtmux(string? configuredPath = null)
-    {
-        var configured = ResolveConfiguredTtmuxPath(configuredPath);
-        if (configured is not null)
-        {
-            return configured;
-        }
+    public static string? FindTtmux(string? configuredPath = null) =>
+        FindTtmux(configuredPath, AppContext.BaseDirectory, FindInstalledTtmux);
 
+    internal static string? FindTtmux(string? configuredPath, string appDirectory, Func<string?> findInstalled)
+    {
+        return ResolveConfiguredTtmuxPath(configuredPath)
+            ?? new[]
+            {
+                Path.Combine(appDirectory, "ttmux.exe"),
+                Path.Combine(appDirectory, "ttmux-win32-x64", "ttmux.exe"),
+            }.FirstOrDefault(IsUsable)
+            ?? findInstalled();
+    }
+
+    private static string? FindInstalledTtmux()
+    {
         // 用户偏好把版本化解压目录放 D:\ttmux-vXXX\ttmux-win32-x64\
         // → 取版本号最大的那个（v076 > v075）
         var versioned = FindNewestVersionedTtmux();
