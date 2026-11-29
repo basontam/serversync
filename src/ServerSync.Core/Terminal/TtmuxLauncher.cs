@@ -277,6 +277,12 @@ public sealed class TtmuxLauncher(
                     warning.Contains("当前终端已连接远端", StringComparison.Ordinal))
                 {
                     await TrySelectWorkspaceAsync(wsName, ct).ConfigureAwait(false);
+                    if (response is { ValueKind: JsonValueKind.Object } reused &&
+                        reused.TryGetProperty("clientToken", out var challenge) && challenge.ValueKind == JsonValueKind.String &&
+                        Guid.TryParseExact(challenge.GetString(), "N", out var clientToken))
+                    {
+                        return await ConfirmAsync(ws, wsName, clientToken.ToString("N"), ct).ConfigureAwait(false);
+                    }
                     return ClientChallenges.TryGetValue((ws.SshHost, wsName), out var previous)
                         ? await ConfirmAsync(ws, wsName, previous, ct).ConfigureAwait(false)
                         : Pending(wsName);
@@ -388,7 +394,7 @@ public sealed class TtmuxLauncher(
                 using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 budget.CancelAfter(TimeSpan.FromSeconds(12));
                 var check = await _runner.RunAsync(ssh, ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "--", ws.SshHost,
-                    AttachmentProbe(RemoteTmuxName(ws), token)], ct: budget.Token).ConfigureAwait(false);
+                    AttachmentProbe(RemoteTmuxName(ws), token, ws.ClaudeSessionId)], ct: budget.Token).ConfigureAwait(false);
                 verified = check.Success && check.StdOut.Trim() == "attached:" + token;
             }
             catch (Exception e) when (e is ProcessException or TimeoutException || e is OperationCanceledException && !ct.IsCancellationRequested)
@@ -399,16 +405,21 @@ public sealed class TtmuxLauncher(
     }
 
     // Match the parent of an attached client of the exact session. Return only the challenge response.
-    internal static string AttachmentProbe(string target, string token) =>
-        "n=0; while [ $n -lt 8 ]; do " +
+    internal static string AttachmentProbe(string target, string token, string? sessionId = null)
+    {
+        var checkSession = Guid.TryParseExact(sessionId, "D", out var uuid)
+            ? $"if [ \"$s\" != {Q(target)} ]; then case \"$(printf %s \"$s\" | tr A-F a-f)\" in *--{uuid:D}) ;; *) continue;; esac; fi; "
+            : $"[ \"$s\" = {Q(target)} ] || continue; ";
+        return "n=0; while [ $n -lt 8 ]; do " +
         "tmux list-clients -F '#{session_name} #{client_pid}' 2>/dev/null | " +
-        $"while read -r s p; do [ \"$s\" = {Q(target)} ] || continue; " +
+        "while IFS= read -r row; do s=${row% *}; p=${row##* }; " + checkSession +
         "case $p in ''|*[!0-9]*) continue;; esac; " +
         "parent=$(ps -o ppid= -p \"$p\" 2>/dev/null | tr -d ' '); " +
         "case $parent in ''|*[!0-9]*) continue;; esac; " +
         $"if grep -Fzxq -- {Q("serversync-client:" + token)} \"/proc/$parent/cmdline\" 2>/dev/null; then " +
         $"printf '%s\\n' {Q("attached:" + token)}; exit 0; fi; done | grep -Fx {Q("attached:" + token)} && exit 0; " +
         "n=$((n+1)); sleep 0.5; done; exit 1";
+    }
 
     /// <summary>tmux 会话名只允许字母数字与 - _，其余替换。</summary>
     public static string SafeTmuxId(string raw)

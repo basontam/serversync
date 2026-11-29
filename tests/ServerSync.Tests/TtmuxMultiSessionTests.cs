@@ -15,6 +15,8 @@ public class TtmuxMultiSessionTests
     [InlineData("target-other 56", "serversync-client:abc", false)]
     [InlineData("target 56", "serversync-client:abc2", false)]
     [InlineData("target 71", "serversync-client:abc", false)]
+    [InlineData("Project A--01234567-89ab-4cde-8fab-0123456789ab 56", "serversync-client:abc", true)]
+    [InlineData("Project A--01234567-89ab-4cde-8fab-0123456789ac 56", "serversync-client:abc", false)]
     public async Task AttachmentProof_MatchesOnlyExactSessionAndTaggedClientParent(string client, string marker, bool expected)
     {
         if (!File.Exists("/bin/sh")) { return; } // The probe runs on the POSIX host, not Windows.
@@ -23,7 +25,7 @@ public class TtmuxMultiSessionTests
         {
             var cmdline = Path.Combine(dir.FullName, "cmdline");
             await File.WriteAllBytesAsync(cmdline, Encoding.UTF8.GetBytes("sh\0-c\0tmux ...\0" + marker + "\0"));
-            var probe = TtmuxLauncher.AttachmentProbe("target", "abc")
+            var probe = TtmuxLauncher.AttachmentProbe("target", "abc", "01234567-89ab-4cde-8fab-0123456789ab")
                 .Replace("\"/proc/$parent/cmdline\"", TtmuxLauncher.Q(cmdline));
             var fixture = $"tmux() {{ printf '%s\\n' {TtmuxLauncher.Q(client)}; }}; " +
                 "ps() { [ \"$*\" = '-o ppid= -p 56' ] && printf ' 99\\n'; }; sleep() { :; }; ";
@@ -121,6 +123,25 @@ public class TtmuxMultiSessionTests
         await server;
         verified.Should().HaveCount(3);
         verified.Distinct().Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task RestoredClient_VerifiesChallengeReportedByTtmux()
+    {
+        var pipeName = "ttmux-test-" + Guid.NewGuid().ToString("N");
+        var restoredToken = Guid.NewGuid().ToString("N");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var server = Serve(pipeName, 3, timeout.Token, (method, _) => method switch
+        {
+            "ping" => "pong",
+            "run_workspace" => new { warning = "当前终端已连接远端", clientToken = restoredToken },
+            _ => "ok",
+        });
+        var ws = new Workspace { Name = pipeName, SshHost = "fixture", LocalPath = "", RemotePath = "", ClaudeSessionId = "session-a" };
+        var launcher = new TtmuxLauncher("不存在的-ttmux.exe", new TtmuxPipeClient(pipeName),
+            verifyAttachment: (_, token, _) => Task.FromResult(token == restoredToken));
+        (await launcher.OpenClaudeAsync(ws, timeout.Token)).Success.Should().BeTrue();
+        await server;
     }
 
     [Fact]
