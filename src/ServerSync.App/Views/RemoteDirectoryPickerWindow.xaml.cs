@@ -13,15 +13,19 @@ public partial class RemoteDirectoryPickerWindow : Window
     private readonly RemoteDirectoryBrowser _browser = new();
     private readonly ObservableCollection<RemoteDirectoryItem> _directories = [];
     private bool _isBusy;
+    private readonly bool _create;
 
     public RemoteDirectoryPickerWindow(
         Workspace source,
         string? browseRoot,
-        string? initialPath)
+        string? initialPath,
+        bool create = false)
     {
         InitializeComponent();
 
         _source = source;
+        _create = create;
+        if (create) { Title = "创建远端目录"; }
         BrowseRootPath = NormalizeOrFallback(browseRoot, initialPath);
         PathBox.Text = NormalizeOrFallback(initialPath, BrowseRootPath);
         DirectoryList.ItemsSource = _directories;
@@ -36,8 +40,8 @@ public partial class RemoteDirectoryPickerWindow : Window
     {
         Loaded -= OnLoaded;
         await RefreshAsync();
-        PathBox.Focus();
-        PathBox.SelectAll();
+        if (_create) { NewDirectoryBox.Focus(); }
+        else { PathBox.Focus(); PathBox.SelectAll(); }
     }
 
     private async void OnNavigateClick(object sender, RoutedEventArgs e) =>

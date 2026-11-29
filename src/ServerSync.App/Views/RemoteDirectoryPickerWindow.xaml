@@ -16,7 +16,7 @@
     </Grid.RowDefinitions>
 
     <StackPanel Grid.Row="0">
-      <TextBlock Text="选择远端同步目录" FontSize="16" FontWeight="Medium" />
+      <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}" FontSize="16" FontWeight="Medium" />
       <TextBlock Margin="0,5,0,0" FontSize="11" Foreground="{StaticResource TextMuted}"
                  Text="通过 SSH 浏览远端目录；单击选中，双击进入，创建目录需要点击“新建文件夹”。" />
     </StackPanel>

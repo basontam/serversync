@@ -14,6 +14,35 @@ namespace ServerSync.Tests;
 public class HealthServiceTests
 {
     [Fact]
+    public void PendingPaths_DoNotCheckOrCreateThePreviousSessionsDirectory()
+    {
+        var ws = new Workspace { Name = "example", SshHost = "host", LocalPath = "local", RemotePath = "/previous" };
+        var confirmedKey = SavedConnectionCheck.EndpointKey(ws);
+        ws.ConfirmClaudeBinding("new-session");
+        HealthService.DirectoryToCheck(ws).Should().BeNull();
+        var pendingKey = SavedConnectionCheck.EndpointKey(ws);
+        pendingKey.Should().NotBe(confirmedKey);
+        var ensure = () => RemoteDirectoryBrowser.BuildEnsurePathCommand(ws);
+        ensure.Should().Throw<InvalidOperationException>();
+        ws.RemotePath = "/another-previous-path";
+        SavedConnectionCheck.EndpointKey(ws).Should().Be(pendingKey);
+        ws.SessionPathsPending = false;
+        ws.RemotePath = "";
+        SavedConnectionCheck.EndpointKey(ws).Should().Be(pendingKey);
+        ws.RemotePath = "/";
+        SavedConnectionCheck.EndpointKey(ws).Should().NotBe(pendingKey);
+    }
+
+    [Theory]
+    [InlineData("~", "mkdir -p \"$HOME\"")]
+    [InlineData("~/New Project", "mkdir -p \"$HOME/\"'New Project'")]
+    public void EnsurePath_ResolvesHomeRelativePaths(string path, string expected)
+    {
+        var ws = new Workspace { Name = "example", SshHost = "host", LocalPath = "", RemotePath = path };
+        RemoteDirectoryBrowser.BuildEnsurePathCommand(ws).Should().Be(expected);
+    }
+
+    [Fact]
     public void ConnectionCheckKey_TracksConnectionTargetNotSessionOrLocalPath()
     {
         var ws = new Workspace { Name = "测试", SshHost = "server", LocalPath = "local", RemotePath = "/project" };

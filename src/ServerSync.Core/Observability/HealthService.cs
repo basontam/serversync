@@ -55,7 +55,7 @@ public sealed record SavedConnectionCheck(DateTimeOffset CheckedAt, WorkspaceHea
             Host = ws.SshHost.Trim(),
             ws.SshUser,
             ws.SshPort,
-            Directory = ws.EffectiveClaudePath.TrimEnd('/'),
+            Directory = HealthService.DirectoryToCheck(ws)?.TrimEnd('/'),
             Command = ws.ClaudeCommand.Trim(),
         });
         return string.IsNullOrWhiteSpace(ws.RemoteClaudeConfigDir)
@@ -74,6 +74,10 @@ public sealed class HealthService(ProcessRunner? runner = null)
 {
     private readonly ProcessRunner _runner = runner ?? new ProcessRunner();
 
+    // While a new session is unbound, RemotePath still belongs to the previous session.
+    public static string? DirectoryToCheck(Workspace ws) =>
+        ws.SessionPathsPending || string.IsNullOrWhiteSpace(ws.RemotePath) ? null : ws.EffectiveClaudePath;
+
     public async Task<WorkspaceHealth> CheckAsync(
         Workspace ws,
         string? sshPath = null,
@@ -91,9 +95,10 @@ public sealed class HealthService(ProcessRunner? runner = null)
         // 三项检查仍并行调度，但 ProcessRunner 会把 ssh.exe 调用逐个排队，
         // 避免启动体检时和扫描/会话探测叠加远端压力。
         var sshTask = RunSsh(ssh, ws, "echo ok", TimeSpan.FromSeconds(10), ct);
-        var dirTask = RunSsh(
+        var directory = DirectoryToCheck(ws);
+        var dirTask = directory is null ? Task.FromResult<ProcessResult?>(null) : RunSsh(
             ssh, ws,
-            $"test -d {RemoteScanner.ShellQuote(ws.EffectiveClaudePath)}",
+            $"test -d {RemoteScanner.RemotePathExpression(directory)}",
             TimeSpan.FromSeconds(10), ct);
         var authTask = RunSsh(
             ssh, ws,
@@ -115,17 +120,17 @@ public sealed class HealthService(ProcessRunner? runner = null)
             ? CachedOAuthStatus(authResult is { Success: true } ? authResult.StdOut : "")
             : (authResult is { Success: true } && ContainsLoggedIn(authOutput, "true"), ClaudeAuthSummary(authOutput));
         // 原版 ukExitIP 一项恒为空（我们不做），故 health 判定不含它
-        var health = sshOk && dirOk && authLooksOk
+        var health = sshOk && (directory is null || dirOk) && authLooksOk
             ? ConnectionHealth.Healthy
             : sshOk ? ConnectionHealth.Warning : ConnectionHealth.Unavailable;
 
         var items = new List<HealthCheckItem>
         {
             new("SSH 连接", sshOk, sshOk ? ws.SshHost : "不可达"),
-            new("远端目录", sshOk && dirOk,
-                !sshOk ? "未检查" : dirOk ? ws.EffectiveClaudePath : $"缺失 {ws.EffectiveClaudePath}"),
-            new("Claude 登录", authLooksOk, authSummary),
         };
+        if (directory is not null)
+            items.Add(new("远端目录", sshOk && dirOk, !sshOk ? "未检查" : dirOk ? directory : $"缺失 {directory}"));
+        items.Add(new("Claude 登录", authLooksOk, authSummary));
 
         return new WorkspaceHealth(sshOk, dirOk, authOutput, authSummary, health, items);
     }
@@ -338,7 +343,7 @@ public sealed class RemoteDirectoryBrowser(ProcessRunner? runner = null)
 
         // 原版用 -exec basename {} \;，与 -printf '%f\n' 等价且兼容性更好
         var cmd =
-            $"find {RemoteScanner.ShellQuote(ws.RemotePath)} " +
+            $"find {RemoteScanner.RemotePathExpression(ws.RemotePath)} " +
             "-mindepth 1 -maxdepth 1 -type d -exec basename {} \\; | sort";
 
         var r = await _runner.RunAsync(
@@ -380,7 +385,7 @@ public sealed class RemoteDirectoryBrowser(ProcessRunner? runner = null)
 
     /// <summary>生成创建远端工作区目录的安全命令。</summary>
     internal static string BuildEnsurePathCommand(Workspace ws) =>
-        $"mkdir -p {RemoteScanner.ShellQuote(ws.EffectiveClaudePath)}";
+        $"mkdir -p {RemoteScanner.RemotePathExpression(HealthService.DirectoryToCheck(ws) ?? throw new InvalidOperationException("请先选择远端目录"))}";
 
     /// <summary>
     /// 在 <paramref name="ws"/>.RemotePath 下创建子目录（项目目录），
@@ -402,7 +407,7 @@ public sealed class RemoteDirectoryBrowser(ProcessRunner? runner = null)
 
         var safe = name.Trim().Replace('/', '-').Replace(' ', '_');
         var target = $"{ws.RemotePath.TrimEnd('/')}/{safe}";
-        var cmd = $"mkdir -p {RemoteScanner.ShellQuote(target)}";
+        var cmd = $"mkdir -p {RemoteScanner.RemotePathExpression(target)}";
 
         var r = await _runner.RunAsync(
             ssh, ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", ws.SshHost, cmd],

@@ -1,6 +1,7 @@
 using ServerSync.Core.Models;
 using ServerSync.Core.Platform;
 using ServerSync.Core.Scanning;
+using static ServerSync.Core.Scanning.RemoteScanner;
 
 namespace ServerSync.Core.Git;
 
@@ -761,22 +762,6 @@ public sealed class GitHistoryBridge(ProcessRunner? runner = null)
         return string.IsNullOrWhiteSpace(workspace.SshUser) || host.Contains('@', StringComparison.Ordinal)
             ? host
             : $"{workspace.SshUser}@{host}";
-    }
-
-    private static string RemotePathExpression(string path)
-    {
-        var trimmed = path.Trim();
-        if (trimmed == "~")
-        {
-            return "\"$HOME\"";
-        }
-
-        if (trimmed.StartsWith("~/", StringComparison.Ordinal))
-        {
-            return "\"$HOME/\"" + RemoteScanner.ShellQuote(trimmed[2..]);
-        }
-
-        return RemoteScanner.ShellQuote(trimmed);
     }
 
     private static void TryDelete(string path)

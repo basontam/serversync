@@ -193,6 +193,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private bool _isRefreshingRemoteSubdirs;
     private ulong _engineExcludedConflictCount;
     private string? _displayedHealthKey;
+    private CancellationTokenSource? _connectionCheckCts;
 
     public MainViewModel()
     {
@@ -277,7 +278,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public ObservableCollection<HealthCheckItem> HealthItems { get; } = [];
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ConnectionDisplayLabel))]
     private string _connectionLabel = "未检查";
+
+    public string ConnectionDisplayLabel => IsChecking
+        ? (HealthItems.Count > 0 ? "复查中…" : "检查中…") : ConnectionLabel;
 
     [ObservableProperty]
     private string _connectionCheckedAtText = string.Empty;
@@ -293,17 +298,26 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         ConnectionLabel = (historical ? "上次" : "") + check.Health.Label;
         ConnectionCheckedAtText = $"检查于 {check.CheckedAt.LocalDateTime:MM-dd HH:mm:ss}";
-        RemoteDirectoryMissing = check.Health.SshOk && !check.Health.RemoteDirectoryExists;
+        RemoteDirectoryMissing = SelectedWorkspace is { } ws && HealthService.DirectoryToCheck(ws) is not null &&
+            check.Health.SshOk && !check.Health.RemoteDirectoryExists;
     }
 
     private void RestoreConnectionCheck()
     {
         var key = SelectedWorkspace is { } ws ? SavedConnectionCheck.EndpointKey(ws) : null;
+        OnPropertyChanged(nameof(ShowCreateRemoteDirectory));
+        OnPropertyChanged(nameof(CanCreateRemoteDirectory));
         if (key is not null && key == _displayedHealthKey)
         {
             return;
         }
 
+        if (_connectionCheckCts is { } previous)
+        {
+            _connectionCheckCts = null;
+            previous.Cancel();
+            IsChecking = false;
+        }
         var saved = key is null ? null : _state.GetConnectionCheck(key);
         if (saved is not null)
         {
@@ -319,9 +333,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ConnectionDisplayLabel), nameof(DisplayStatusMessage))]
     private bool _isChecking;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowCreateRemoteDirectory), nameof(CanCreateRemoteDirectory))]
     private bool _remoteDirectoryMissing;
 
     [ObservableProperty]
@@ -370,16 +386,17 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>连接体检只依赖 SSH 和远端 Claude，不应被 Mutagen 状态阻塞。</summary>
     public bool CanCheckConnection =>
-        CanBrowseRemoteDirectory && !NeedsSessionDirectoryConfirmation;
+        SelectedWorkspace is not null && !IsBusy && !IsChecking && !IsCreatingRemoteDirectory;
 
     public bool CanBrowseRemoteDirectory =>
         SelectedWorkspace is not null && !IsBusy && !IsChecking &&
         !IsCreatingRemoteDirectory && !IsDetectingRemoteRoot;
 
     /// <summary>远端目录缺失时允许用户创建目标目录，不移动旧目录。</summary>
-    public bool CanCreateRemoteDirectory =>
-        SelectedWorkspace is not null && RemoteDirectoryMissing &&
-        !IsBusy && !IsChecking && !IsCreatingRemoteDirectory && !IsDetectingRemoteRoot;
+    public bool ShowCreateRemoteDirectory => SelectedWorkspace is { } ws &&
+        (RemoteDirectoryMissing || HealthService.DirectoryToCheck(ws) is null);
+
+    public bool CanCreateRemoteDirectory => ShowCreateRemoteDirectory && CanBrowseRemoteDirectory;
 
     /// <summary>只要已有工作区和 SSH，就允许重新探测容器内历史会话。</summary>
     public bool CanRefreshClaudeSessions =>
@@ -402,6 +419,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     partial void OnIsCheckingChanged(bool value)
     {
+        OnPropertyChanged(nameof(CanDetectRemoteRoot));
         OnPropertyChanged(nameof(CanBrowseRemoteDirectory));
         OnPropertyChanged(nameof(CanCheckConnection));
         OnPropertyChanged(nameof(CanCreateRemoteDirectory));
@@ -499,11 +517,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             RemoteSessionIdEditor = string.Empty;
             NeedsSessionDirectoryConfirmation = true;
             SessionDirectoryHint = "可直接启动/恢复此会话；如需同步，请选择本地和远端目录，再点击“保存同步路径”";
-            HealthItems.Clear();
-            _displayedHealthKey = null;
-            ConnectionLabel = "同步目录待配置（不影响启动会话）";
-            ConnectionCheckedAtText = string.Empty;
-            RemoteDirectoryMissing = false;
+            RestoreConnectionCheck();
         }
 
         ClearPlan();
@@ -520,7 +534,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
-        IsChecking = true;
         // 检查使用不可变的目标副本，避免等待期间切换工作区或路径后串台。
         var target = new Workspace
         {
@@ -529,14 +542,20 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             LocalPath = ws.LocalPath, RemotePath = ws.RemotePath,
             ClaudeWorkingDir = ws.ClaudeWorkingDir, ClaudeCommand = ws.ClaudeCommand,
             RemoteClaudeConfigDir = ws.RemoteClaudeConfigDir,
+            SessionPathsPending = ws.SessionPathsPending,
         };
         var key = SavedConnectionCheck.EndpointKey(target);
-        ConnectionLabel = HealthItems.Count > 0 ? "复查中…" : "检查中…";
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        _connectionCheckCts = budget;
+        IsChecking = true;
+        WorkspaceHealth? completed = null;
+        string? error = null;
 
         try
         {
             var health = await new HealthService()
-                .CheckAsync(target).ConfigureAwait(true);
+                .CheckAsync(target, ct: budget.Token).ConfigureAwait(true);
+            budget.Token.ThrowIfCancellationRequested();
             var check = new SavedConnectionCheck(DateTimeOffset.UtcNow, health);
             _state.SaveConnectionCheck(key, check);
 
@@ -546,46 +565,41 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 string.Join("\n", health.Items.Select(i => $"{i.Name}: {i.Detail}")));
             LoadHistoryRows();
 
-            if (NeedsSessionDirectoryConfirmation || SelectedWorkspace is not { } current || SavedConnectionCheck.EndpointKey(current) != key)
+            if (SelectedWorkspace is not { } current || SavedConnectionCheck.EndpointKey(current) != key)
             {
                 return;
             }
 
             DisplayConnectionCheck(key, check, historical: false);
+            completed = health;
 
             StatusMessage = health.Health == ConnectionHealth.Healthy
                 ? $"{ws.Name} {health.Label}"
                 : string.Join("；", health.Items.Where(i => !i.Ok).Select(i => $"{i.Name} {i.Detail}"));
-
-            if (showResult)
-            {
-                ShowHealthMessage(ws, health);
-            }
         }
         catch (Exception ex)
         {
-            if (NeedsSessionDirectoryConfirmation || SelectedWorkspace is not { } current || SavedConnectionCheck.EndpointKey(current) != key)
+            if (_connectionCheckCts != budget || SelectedWorkspace is not { } current || SavedConnectionCheck.EndpointKey(current) != key)
             {
                 return;
             }
 
             ConnectionLabel = "检查失败";
             RemoteDirectoryMissing = false;
-            StatusMessage = $"体检失败：{ex.Message}";
-
-            if (showResult)
-            {
-                MessageBox.Show(
-                    $"体检失败：{ex.Message}",
-                    $"{ws.Name} 连接状态",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Warning);
-            }
+            error = ex is OperationCanceledException ? "连接检查超时，请重试" : $"体检失败：{ex.Message}";
+            StatusMessage = error;
         }
         finally
         {
-            IsChecking = false;
+            if (_connectionCheckCts == budget)
+            {
+                _connectionCheckCts = null;
+                IsChecking = false;
+            }
         }
+        if (!showResult) { return; }
+        if (completed is not null) { ShowHealthMessage(ws, completed); }
+        else if (error is not null) { MessageBox.Show(error, $"{ws.Name} 连接状态", MessageBoxButton.OK, MessageBoxImage.Warning); }
     }
 
     private static void ShowHealthMessage(Workspace ws, WorkspaceHealth health)
@@ -613,6 +627,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
+        if (HealthService.DirectoryToCheck(ws) is null)
+        {
+            PickRemoteDirectory(ws, create: true);
+            return;
+        }
+        var key = SavedConnectionCheck.EndpointKey(ws);
         IsCreatingRemoteDirectory = true;
         StatusMessage = $"创建远端目录 {ws.EffectiveClaudePath}…";
 
@@ -621,6 +641,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             await new RemoteDirectoryBrowser()
                 .EnsurePathAsync(ws).ConfigureAwait(true);
 
+            if (SelectedWorkspace is not { } current || SavedConnectionCheck.EndpointKey(current) != key) { return; }
             StatusMessage = $"已创建 {ws.EffectiveClaudePath}，正在复查连接…";
             await CheckConnectionCoreAsync(showResult: false).ConfigureAwait(true);
         }
@@ -668,17 +689,22 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
+        PickRemoteDirectory(ws, create: false);
+    }
+
+    private void PickRemoteDirectory(Workspace ws, bool create)
+    {
         var picker = new RemoteDirectoryPickerWindow(
             ws,
             string.IsNullOrWhiteSpace(RemoteScanRoot) ? ws.RemoteRootPath : RemoteScanRoot,
-            RemotePathEditor);
+            RemotePathEditor, create);
 
         if (Application.Current?.MainWindow is { } owner && !ReferenceEquals(owner, picker))
         {
             picker.Owner = owner;
         }
 
-        if (picker.ShowDialog() == true)
+        if (picker.ShowDialog() == true && SelectedWorkspace == ws)
         {
             RemotePathEditor = picker.SelectedPath;
             RemoteScanRoot = picker.BrowseRootPath;
@@ -1393,7 +1419,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DisplayStatusMessage))]
     private string _statusMessage = "就绪";
+
+    public string DisplayStatusMessage => IsChecking ? $"正在检查 {SelectedWorkspace?.Name} 的远端连接…" : StatusMessage;
 
     [ObservableProperty]
     private double _progressValue;
@@ -2875,6 +2904,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        var check = _connectionCheckCts;
+        _connectionCheckCts = null;
+        check?.Cancel();
         if (_monitor is not null)
         {
             await _monitor.DisposeAsync().ConfigureAwait(false);

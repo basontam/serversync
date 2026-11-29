@@ -119,7 +119,7 @@
               <Button Content="创建远端目录"
                       Command="{Binding CreateRemoteDirectoryCommand}"
                       Padding="10,3" FontSize="12"
-                      Visibility="{Binding RemoteDirectoryMissing,
+                      Visibility="{Binding ShowCreateRemoteDirectory,
                                    Converter={StaticResource BoolToVisibility}}"
                       IsEnabled="{Binding CanCreateRemoteDirectory}" />
               <Button Content="检查连接" Margin="6,0,0,0"
@@ -132,7 +132,7 @@
               <StackPanel Orientation="Horizontal">
                 <TextBlock Text="远程 Claude：" VerticalAlignment="Center"
                            FontSize="12" Foreground="{StaticResource TextMuted}" />
-                <TextBlock Text="{Binding ConnectionLabel, Mode=OneWay}"
+                <TextBlock Text="{Binding ConnectionDisplayLabel, Mode=OneWay}"
                            ToolTip="{Binding ConnectionCheckedAtText, Mode=OneWay}"
                            Margin="0,0,16,0" VerticalAlignment="Center"
                            FontSize="12" FontWeight="Medium" />
@@ -883,9 +883,9 @@
             <ColumnDefinition Width="*" />
             <ColumnDefinition Width="Auto" />
           </Grid.ColumnDefinitions>
-          <TextBlock Grid.Column="0" Text="{Binding StatusMessage}" FontSize="12"
+          <TextBlock Grid.Column="0" Text="{Binding DisplayStatusMessage}" FontSize="12"
                      VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                     ToolTip="{Binding StatusMessage}" />
+                     ToolTip="{Binding DisplayStatusMessage}" />
           <StackPanel Grid.Column="1" Orientation="Horizontal">
             <ProgressBar Width="150" Height="4" VerticalAlignment="Center"
                          Value="{Binding ProgressValue}" Maximum="100"

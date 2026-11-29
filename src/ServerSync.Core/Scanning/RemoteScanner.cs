@@ -508,6 +508,15 @@ public sealed class RemoteScanner(ProcessRunner? runner = null)
     public static string ShellQuote(string value) =>
         "'" + value.Replace("'", @"'\''", StringComparison.Ordinal) + "'";
 
+    internal static string RemotePathExpression(string path)
+    {
+        var trimmed = path.Trim();
+        if (trimmed == "~") { return "\"$HOME\""; }
+        return trimmed.StartsWith("~/", StringComparison.Ordinal)
+            ? "\"$HOME/\"" + ShellQuote(trimmed[2..])
+            : ShellQuote(trimmed);
+    }
+
     /// <summary>探测远端能力，供首包与枚举路径决策。</summary>
     public async Task<RemoteCapabilities> ProbeAsync(
         string sshHost,
