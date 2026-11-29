@@ -88,6 +88,9 @@ public class TtmuxMultiSessionTests
         runs[0].GetProperty("name").GetString().Should().Be(runs[2].GetProperty("name").GetString());
         runs.Should().OnlyContain(run => run.GetProperty("reuse").GetBoolean());
         runs.Should().OnlyContain(run => run.GetProperty("cwd").GetString() == "");
+        runs.Should().OnlyContain(run => run.GetProperty("workspaceDirectory").GetString() == ws.EffectiveClaudePath);
+        runs[0].GetProperty("claudeSessionId").GetString().Should().Be("session-a");
+        runs[1].GetProperty("claudeSessionId").GetString().Should().Be("session-b");
         runs[0].GetProperty("cmd").GetString().Should().Contain("session-a");
         runs[1].GetProperty("cmd").GetString().Should().Contain("session-b");
     }

@@ -258,6 +258,8 @@ public sealed class TtmuxLauncher(
                 name = wsName,
                 reuse = true,
                 cwd = launchCwd,
+                workspaceDirectory = ws.EffectiveClaudePath,
+                claudeSessionId = ws.ClaudeSessionId,
                 topic = launchTopic,
                 cmd = command,
             }, TimeSpan.FromSeconds(25), ct).ConfigureAwait(false);
