@@ -582,14 +582,12 @@ public class TtmuxLauncherTests
     };
 
     [Fact]
-    public void BuildRemoteCommand_ReusesExistingSessionWithoutDroppingResumeCommand()
+    public void BuildRemoteCommand_AttachesWithoutTypingIntoExistingPane()
     {
         var cmd = TtmuxLauncher.BuildRemoteCommand(Ws());
 
-        // 已有 tmux 会话时，new-session -A 会静默忽略后面的 Claude 命令；
-        // 现在只在旧 pane 是 shell 时重发恢复命令，否则直接 attach。
         cmd.Should().Contain("tmux has-session -t");
-        cmd.Should().Contain("tmux send-keys");
+        cmd.Should().NotContain("send-keys");
         cmd.Should().Contain("tmux attach-session -t");
         cmd.Should().Contain("tmux new-session -s");
         cmd.Should().Contain("ssh -t");

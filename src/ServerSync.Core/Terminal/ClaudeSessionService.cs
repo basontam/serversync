@@ -10,34 +10,23 @@ namespace ServerSync.Core.Terminal;
 public sealed record ClaudeSessionInfo(
     string Id,
     DateTimeOffset LastModifiedUtc,
+    string? Title = null,
+    string? WorkingDirectory = null,
     string? Summary = null,
-    string? WorkingDirectory = null)
+    string? Excerpt = null,
+    bool HasTranscript = true,
+    string[]? Aliases = null,
+    bool UsesFallbackName = false)
 {
-    /// <summary>用于列表显示的短摘要；没有摘要时才回退到提示文本或未命名。</summary>
-    public string SummaryText =>
-        string.IsNullOrWhiteSpace(Summary)
-            ? "未命名会话"
-            : Shorten(Summary);
-
-    /// <summary>供工作区选择框显示的会话摘要和更新时间。</summary>
-    public string DisplayName =>
-        $"{SummaryText}（{LastModifiedUtc.ToLocalTime():yyyy-MM-dd HH:mm}）";
-
-    /// <summary>悬停时显示完整摘要、会话 ID 和 Claude 记录的工作目录。</summary>
-    public string DetailText =>
-        $"摘要：{SummaryText}\n会话 ID：{Id}\n工作目录：{WorkingDirectory ?? "未记录"}\n" +
-        $"最后活动：{LastModifiedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
-
-    public bool HasSummary => !string.IsNullOrWhiteSpace(Summary);
-
-    private static string Shorten(string value)
-    {
-        var normalized = string.Join(
-            " ",
-            value.Split([' ', '\r', '\n', '\t'], StringSplitOptions.RemoveEmptyEntries));
-
-        return normalized.Length <= 80 ? normalized : normalized[..79] + "…";
-    }
+    public string TitleText => string.IsNullOrWhiteSpace(Title) ? "未命名会话" : Title;
+    public string PreviewText => !string.IsNullOrWhiteSpace(Summary) ? "摘要：" + Summary :
+        !string.IsNullOrWhiteSpace(Excerpt) ? "对话摘录：" + Excerpt : "没有可用的对话摘要";
+    public string HistoryLabel => HasTranscript ? "有对话记录" : "未找到对话记录";
+    public string ActivityText => LastModifiedUtc <= DateTimeOffset.UnixEpoch ? "活动时间未知" : LastModifiedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+    public string DisplayName => $"{TitleText}（{ActivityText}）";
+    public string DetailText => $"{PreviewText}\n会话 ID：{Id}\n工作目录：{WorkingDirectory ?? "未记录"}";
+    public bool Matches(string query) => new[] { Title, Summary, Excerpt, Id, WorkingDirectory }
+        .Concat(Aliases ?? []).Any(s => s?.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase) == true);
 }
 
 /// <summary>
@@ -48,62 +37,16 @@ public sealed record ClaudeSessionInfo(
 public sealed class ClaudeSessionService(ProcessRunner? runner = null)
 {
     private const string LegacySessionListCommand =
-        "find \"$HOME/.claude/projects\" -type f -name '*.jsonl' " +
-        "! -path '*/subagents/*' -printf '%T@\\t%f\\n' 2>/dev/null | " +
-        "sort -nr | head -100";
+        "find \"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects\" -type f -readable -size +0c " +
+        "-name '*.jsonl' ! -path '*/subagents/*' -printf '%T@\\t%f\\n'";
 
-    // Claude Code 当前没有稳定的公开索引文件；ai-title 和 cwd 都记录在会话 JSONL 中。
-    // 只扫描最近 100 个文件的前 120 条元数据记录，不把对话正文输出到 SSH。
-    private const string SessionMetadataPython = """
-import json, pathlib
-
-root = pathlib.Path.home() / ".claude" / "projects"
-files = [p for p in root.rglob("*.jsonl") if "subagents" not in p.parts]
-files = sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)[:100]
-items = []
-
-for path in files:
-    try:
-        item = {
-            "id": path.stem,
-            "mtime": path.stat().st_mtime,
-            "summary": "",
-            "cwd": "",
-        }
-        first_prompt = ""
-        with path.open(encoding="utf-8", errors="ignore") as handle:
-            for index, line in enumerate(handle):
-                if index >= 120:
-                    break
-                try:
-                    obj = json.loads(line)
-                except Exception:
-                    continue
-
-                if not item["cwd"] and isinstance(obj.get("cwd"), str):
-                    item["cwd"] = obj["cwd"]
-                if obj.get("type") == "ai-title" and isinstance(obj.get("aiTitle"), str):
-                    item["summary"] = obj["aiTitle"].strip()
-                if (not item["summary"] and obj.get("type") == "summary"
-                        and isinstance(obj.get("summary"), str)):
-                    item["summary"] = obj["summary"].strip()
-
-                if not first_prompt and obj.get("type") == "user":
-                    message = obj.get("message")
-                    content = message.get("content") if isinstance(message, dict) else None
-                    if isinstance(content, str):
-                        first_prompt = " ".join(content.split())
-
-        if not item["summary"]:
-            item["summary"] = first_prompt[:160]
-        item["summary"] = item["summary"][:160]
-        items.append(item)
-    except Exception:
-        continue
-
-for item in sorted(items, key=lambda value: value["mtime"], reverse=True):
-    print(json.dumps(item, ensure_ascii=False, separators=(",", ":")))
-""";
+    private static string ReadProbe(string name)
+    {
+        using var stream = typeof(ClaudeSessionService).Assembly.GetManifestResourceStream("ServerSync." + name)
+            ?? throw new InvalidOperationException($"缺少会话探测脚本：{name}");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd().Replace("\r\n", "\n");
+    }
 
     private readonly ProcessRunner _runner = runner ?? new ProcessRunner();
 
@@ -120,7 +63,7 @@ for item in sorted(items, key=lambda value: value["mtime"], reverse=True):
             ssh,
             ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", ws.SshHost,
                 BuildListCommand()],
-            TimeSpan.FromSeconds(30),
+            TimeSpan.FromSeconds(60),
             ct: ct).ConfigureAwait(false);
 
         if (!result.Success)
@@ -137,19 +80,15 @@ for item in sorted(items, key=lambda value: value["mtime"], reverse=True):
     internal static string BuildListCommand()
     {
         var metadataCommand =
-            "if command -v python3 >/dev/null 2>&1; then " +
-            "python3 -c " + RemoteScanner.ShellQuote(SessionMetadataPython) + "; " +
-            "else " + LegacySessionListCommand + "; fi";
-        var wrapped =
-            "sudo -n /usr/local/bin/run-managed-claude sh -lc " +
-            RemoteScanner.ShellQuote(metadataCommand);
-
-        return
+            "if node -e 'process.exit(parseInt(process.versions.node) >= 16 ? 0 : 1)' 2>/dev/null; then node -e " + RemoteScanner.ShellQuote(ReadProbe("session-list.js")) +
+            "; elif python3 -c 'import sys; sys.exit(sys.version_info < (3,8))' 2>/dev/null; then python3 -c " + RemoteScanner.ShellQuote(ReadProbe("session-list.py")) +
+            "; else " + LegacySessionListCommand + "; fi";
+        return "probe=" + RemoteScanner.ShellQuote(metadataCommand) + "; " +
             "if test -x /usr/local/bin/run-managed-claude; then " +
             "if command -v sudo >/dev/null 2>&1; then " +
-            wrapped + "; " +
+            "exec sudo -n /usr/local/bin/run-managed-claude sh -lc \"$probe\"; " +
             "else echo 'Claude runtime wrapper requires sudo' >&2; exit 78; fi; " +
-            "else " + metadataCommand + "; fi";
+            "else exec sh -c \"$probe\"; fi";
     }
 
     /// <summary>解析 JSON 元数据输出，并兼容旧版本的时间戳 TSV 输出。</summary>
@@ -176,9 +115,10 @@ for item in sorted(items, key=lambda value: value["mtime"], reverse=True):
             .GroupBy(s => s.Id, StringComparer.OrdinalIgnoreCase)
             .Select(group => group
                 .OrderByDescending(s => s.LastModifiedUtc)
-                .ThenByDescending(s => s.HasSummary)
+                .ThenByDescending(s => s.HasTranscript)
                 .First())
-            .OrderByDescending(s => s.LastModifiedUtc)
+            .OrderByDescending(s => s.HasTranscript)
+            .ThenByDescending(s => s.LastModifiedUtc)
             .ToList();
     }
 
@@ -217,15 +157,21 @@ for item in sorted(items, key=lambda value: value["mtime"], reverse=True):
         {
             using var document = JsonDocument.Parse(line);
             var root = document.RootElement;
-            if (!TryGetString(root, "id", out var id) ||
-                !TryGetTimestamp(root, "mtime", out var modified))
+            if (root.ValueKind != JsonValueKind.Object || !TryGetString(root, "id", out var id) ||
+                !Guid.TryParseExact(id, "D", out var uuid) || !TryGetTimestamp(root, "mtime", out var modified))
             {
                 return false;
             }
 
-            TryGetString(root, "summary", out var summary);
+            TryGetString(root, "summary", out var title);
+            TryGetString(root, "conversationSummary", out var summary);
+            TryGetString(root, "conversationExcerpt", out var excerpt);
             TryGetString(root, "cwd", out var workingDirectory);
-            session = new ClaudeSessionInfo(id!, modified, summary, workingDirectory);
+            session = new ClaudeSessionInfo(uuid.ToString("D"), modified, title, workingDirectory, summary, excerpt,
+                !root.TryGetProperty("hasHistory", out var history) || history.ValueKind == JsonValueKind.True,
+                root.TryGetProperty("aliases", out var aliases) && aliases.ValueKind == JsonValueKind.Array
+                    ? aliases.EnumerateArray().Where(a => a.ValueKind == JsonValueKind.String).Select(a => a.GetString()!).ToArray() : [],
+                root.TryGetProperty("usesFallbackName", out var fallback) && fallback.ValueKind == JsonValueKind.True);
             return true;
         }
         catch (JsonException)
@@ -261,7 +207,7 @@ for item in sorted(items, key=lambda value: value["mtime"], reverse=True):
         }
 
         var id = fileName[..^".jsonl".Length];
-        if (id.Length == 0)
+        if (!Guid.TryParseExact(id, "D", out var uuid))
         {
             return false;
         }
@@ -269,7 +215,7 @@ for item in sorted(items, key=lambda value: value["mtime"], reverse=True):
         try
         {
             session = new ClaudeSessionInfo(
-                id,
+                uuid.ToString("D"),
                 DateTimeOffset.FromUnixTimeMilliseconds(
                     checked((long)(unixSeconds * 1000))));
             return true;

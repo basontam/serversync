@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
@@ -148,7 +149,7 @@ public sealed class TtmuxPipeClient(string pipeName = "ttmux")
     }
 }
 
-public sealed record LaunchResult(bool Success, string? WorkspaceName, string? Message)
+public sealed record LaunchResult(bool Success, string? WorkspaceName, string? Message, bool Unconfirmed = false)
 {
     public static LaunchResult Ok(string workspaceName) => new(true, workspaceName, null);
 
@@ -159,16 +160,18 @@ public sealed record LaunchResult(bool Success, string? WorkspaceName, string? M
 /// 拉起 ttmux 并关联远端 Claude 会话。
 ///
 /// 双层 tmux：本地 ttmux 管窗口布局，远端 tmux 管会话持久化。
-/// 断线重连后会 attach 回原会话，Claude 上下文不丢；如果原会话只剩 shell，
-/// 则在同一个远端 tmux 会话里重新执行当前选择的 Claude 恢复命令。
+/// 断线重连后会 attach 回原会话，Claude 上下文不丢。已有 pane 只附着，不向其中输入或重启进程。
 /// </summary>
 public sealed class TtmuxLauncher(
     string? ttmuxPath = null,
     TtmuxPipeClient? client = null,
-    ProcessRunner? runner = null)
+    ProcessRunner? runner = null,
+    Func<Workspace, string, CancellationToken, Task<bool>>? verifyAttachment = null)
 {
     private readonly TtmuxPipeClient _client = client ?? new TtmuxPipeClient();
     private readonly ProcessRunner _runner = runner ?? new ProcessRunner();
+    // Keep the last challenge, not a connection status: every success requires a fresh remote check.
+    private static readonly ConcurrentDictionary<(string Host, string Window), string> ClientChallenges = new();
     private static readonly SemaphoreSlim StartupGate = new(1, 1);
 
     public string? TtmuxPath { get; } = ttmuxPath ?? ToolLocator.FindTtmux();
@@ -186,7 +189,7 @@ public sealed class TtmuxLauncher(
             remembered = null;
         }
 
-        var sameConfiguredSession = id.Length > 0 &&
+        var sameConfiguredSession = !source.SessionPathsPending && id.Length > 0 &&
             string.Equals(id, source.ClaudeSessionId.Trim(), StringComparison.OrdinalIgnoreCase);
         var rememberedDirectory = remembered is null ? null :
             string.IsNullOrWhiteSpace(remembered.ClaudeWorkingDir) ? remembered.RemotePath :
@@ -215,7 +218,7 @@ public sealed class TtmuxLauncher(
             ClaudeCommand = source.ClaudeCommand, ClaudeSessionId = id,
             LocalPath = local, RemotePath = directory,
             TtmuxWorkspace = source.TtmuxWorkspace,
-            RemoteSessionId = id.Length == 0 ? source.RemoteSessionId : string.Empty,
+            RemoteSessionId = id.Length == 0 && !source.SessionPathsPending ? source.RemoteSessionId : string.Empty,
         };
     }
 
@@ -237,7 +240,8 @@ public sealed class TtmuxLauncher(
         }
 
         var wsName = ClaudeWorkspaceName(ws);
-        var command = BuildRemoteCommand(ws);
+        var token = Guid.NewGuid().ToString("N");
+        var command = BuildRemoteCommand(ws, token);
         // null 表示沿用工作区目录；空字符串是调用方明确要求不显示关联目录。
         var launchCwd = localCwd is null ? ws.LocalPath : localCwd.Trim();
         if (!Directory.Exists(launchCwd)) { launchCwd = string.Empty; }
@@ -245,8 +249,7 @@ public sealed class TtmuxLauncher(
             ? null
             : sessionTopic.Trim();
 
-        // 2. 优先用 run_workspace —— 直接在 shell 执行命令，绕开按键模拟。
-        //    ttmux 侧若未实现该方法，降级为 new_workspace + send_keys。
+        // Claude commands must target a named workspace, never the focused pane.
         try
         {
             var response = await _client.CallAsync("run_workspace", new
@@ -265,18 +268,23 @@ public sealed class TtmuxLauncher(
                     warning.Contains("当前终端已连接远端", StringComparison.Ordinal))
                 {
                     await TrySelectWorkspaceAsync(wsName, ct).ConfigureAwait(false);
-                    return new LaunchResult(true, wsName, "已切换到此会话，沿用已打开的远端连接");
+                    return ClientChallenges.TryGetValue((ws.SshHost, wsName), out var previous)
+                        ? await ConfirmAsync(ws, wsName, previous, ct).ConfigureAwait(false)
+                        : Pending(wsName);
                 }
                 return LaunchResult.Fail($"ttmux 未发送远端 Claude 命令：{warning}");
             }
 
+            if (response is { ValueKind: JsonValueKind.Object } ack && ack.TryGetProperty("delivered", out var delivered)
+                && delivered.ValueKind == JsonValueKind.False) { return LaunchResult.Fail("ttmux 未发送启动命令。"); }
+            ClientChallenges[(ws.SshHost, wsName)] = token;
             await TrySelectWorkspaceAsync(wsName, ct).ConfigureAwait(false);
-            return LaunchResult.Ok(wsName);
+            return await ConfirmAsync(ws, wsName, token, ct).ConfigureAwait(false);
         }
         catch (TtmuxException ex) when (IsMethodMissing(ex))
         {
-            // 降级路径：按键模拟。路径含空格/引号/中文时可能出错。
-            return await FallbackViaSendKeysAsync(wsName, command, ct).ConfigureAwait(false);
+            // send_keys targets the focused pane; never send a launch command into an unknown terminal.
+            return LaunchResult.Fail("此 ttmux 不支持定向启动。为避免向其他终端发送命令，请升级 ttmux；未更改远端会话。");
         }
         catch (TtmuxException ex)
         {
@@ -332,38 +340,66 @@ public sealed class TtmuxLauncher(
     /// 构造远端命令。远端 tmux 保证会话持久化。
     /// 使用启动上下文的远端目录；没有目录时从 SSH 登录用户的 HOME 启动。
     /// </summary>
-    public static string BuildRemoteCommand(Workspace ws)
-    {
-        var sessionId = string.IsNullOrWhiteSpace(ws.ClaudeSessionId)
+    private static string RemoteTmuxName(Workspace ws) => string.IsNullOrWhiteSpace(ws.ClaudeSessionId)
             ? SafeTmuxId(ws.EffectiveRemoteSessionId)
             : SafeTmuxId($"serversync-{ws.SshHost}-claude-{SessionScope(ws)}");
 
+    public static string BuildRemoteCommand(Workspace ws, string? token = null)
+    {
+        var sessionId = RemoteTmuxName(ws);
         var claudeDir = ws.EffectiveClaudePath;
         var quotedDirectory = string.IsNullOrWhiteSpace(claudeDir) ? "\"$HOME\"" : Q(claudeDir);
         var claudeCommand = BuildClaudeLaunchCommand(
             ws.ClaudeCommand, ws.ClaudeSessionId);
 
-        // `tmux new-session -A ... <command>` 在会话已存在时会直接 attach，
-        // 完全忽略 <command>。这会导致旧会话只剩 shell 时，点击“恢复”看似
-        // 成功但 Claude 根本没有被重新启动。仅在 pane 确实是 shell 时发送
-        // 当前命令；若 Claude/容器仍在运行则只 attach，避免中断远端会话。
-        var relaunchCommand = $"cd {quotedDirectory} && {claudeCommand}";
-        var runCommand =
-            $"if tmux has-session -t {Q(sessionId)} 2>/dev/null; then " +
-            $"pane=$(tmux display-message -p -t {Q(sessionId)} '#{{pane_id}}|#{{pane_current_command}}'); " +
-            "paneId=${pane%%|*}; paneCommand=${pane#*|}; " +
-            "case \"$paneCommand\" in " +
-            "bash|sh|dash|zsh|fish|pwsh|powershell|cmd|cmd.exe) " +
-            $"tmux send-keys -t \"$paneId\" {Q(relaunchCommand)} C-m ;; " +
-            "esac; " +
-            $"exec tmux attach-session -t {Q(sessionId)}; " +
-            "else " +
-            $"exec tmux new-session -s {Q(sessionId)} -c {quotedDirectory} {Q(claudeCommand)}; fi";
-
-        var remote = string.IsNullOrWhiteSpace(claudeDir) ? runCommand : $"mkdir -p {Q(claudeDir)} && {runCommand}";
+        // Keep a tagged parent for exactly the lifetime of this client. tmux can rewrite its own argv/environment.
+        string Client(string command) => token is null ? "exec " + command :
+            $"exec sh -c {Q(command + "; rc=$?; exit $rc")} {Q("serversync-client:" + token)}";
+        var target = Q("=" + sessionId);
+        var ensureDirectory = string.IsNullOrWhiteSpace(claudeDir) ? "" : $"mkdir -p {Q(claudeDir)} && ";
+        var remote =
+            $"if tmux has-session -t {target} 2>/dev/null; then {Client($"tmux attach-session -t {target}")}; " +
+            $"else {ensureDirectory}{Client($"tmux new-session -s {Q(sessionId)} -c {quotedDirectory} {Q(claudeCommand)}")}; fi";
 
         return BuildPowerShellSshCommand(ws.SshHost, remote);
     }
+
+    private static LaunchResult Pending(string name) => new(false, name, "未确认已接回目标远端 tmux；未重复发送命令。", Unconfirmed: true);
+
+    private async Task<LaunchResult> ConfirmAsync(Workspace ws, string name, string token, CancellationToken ct)
+    {
+        bool verified;
+        if (verifyAttachment is not null) { verified = await verifyAttachment(ws, token, ct).ConfigureAwait(false); }
+        else
+        {
+            var ssh = ToolLocator.FindSsh();
+            if (ssh is null) { return Pending(name); }
+            try
+            {
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                budget.CancelAfter(TimeSpan.FromSeconds(12));
+                var check = await _runner.RunAsync(ssh, ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=4", "--", ws.SshHost,
+                    AttachmentProbe(RemoteTmuxName(ws), token)], ct: budget.Token).ConfigureAwait(false);
+                verified = check.Success && check.StdOut.Trim() == "attached:" + token;
+            }
+            catch (Exception e) when (e is ProcessException or TimeoutException || e is OperationCanceledException && !ct.IsCancellationRequested)
+            { return Pending(name); }
+        }
+        if (!verified) { return Pending(name); }
+        return new(true, name, "已连接到目标远端 tmux");
+    }
+
+    // Match the parent of an attached client of the exact session. Return only the challenge response.
+    internal static string AttachmentProbe(string target, string token) =>
+        "n=0; while [ $n -lt 8 ]; do " +
+        "tmux list-clients -F '#{session_name} #{client_pid}' 2>/dev/null | " +
+        $"while read -r s p; do [ \"$s\" = {Q(target)} ] || continue; " +
+        "case $p in ''|*[!0-9]*) continue;; esac; " +
+        "parent=$(ps -o ppid= -p \"$p\" 2>/dev/null | tr -d ' '); " +
+        "case $parent in ''|*[!0-9]*) continue;; esac; " +
+        $"if grep -Fzxq -- {Q("serversync-client:" + token)} \"/proc/$parent/cmdline\" 2>/dev/null; then " +
+        $"printf '%s\\n' {Q("attached:" + token)}; exit 0; fi; done | grep -Fx {Q("attached:" + token)} && exit 0; " +
+        "n=$((n+1)); sleep 0.5; done; exit 1";
 
     /// <summary>tmux 会话名只允许字母数字与 - _，其余替换。</summary>
     public static string SafeTmuxId(string raw)
@@ -553,8 +589,7 @@ public sealed class TtmuxLauncher(
 
     private static bool IsMethodMissing(TtmuxException ex) =>
         ex.Code == -32601 ||
-        ex.Message.Contains("Method not found", StringComparison.OrdinalIgnoreCase) ||
-        ex.Message.Contains("not found", StringComparison.OrdinalIgnoreCase);
+        ex.Message.Contains("Method not found", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// ttmux 的 Windows pane 默认是 PowerShell。
@@ -605,7 +640,7 @@ public sealed class TtmuxLauncher(
         }
     }
 
-    private async Task<string?> EnsureTtmuxReadyAsync(CancellationToken ct)
+    public async Task<string?> EnsureTtmuxReadyAsync(CancellationToken ct = default)
     {
         await StartupGate.WaitAsync(ct).ConfigureAwait(false);
         try

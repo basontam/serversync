@@ -1,0 +1,36 @@
+<Window x:Class="ServerSync.App.Views.ClaudeSessionPicker"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="选择 Claude 会话" Width="650" Height="535" MinWidth="450" MinHeight="350"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <DockPanel Margin="16">
+    <Label Content="搜索会话" Target="{Binding ElementName=Query}" DockPanel.Dock="Top" Padding="0,0,0,4"/>
+    <TextBox x:Name="Query" DockPanel.Dock="Top" TextChanged="SearchChanged" Margin="0,0,0,10"
+             AutomationProperties.Name="搜索会话" ToolTip="搜索名称、摘要、工作目录或 ID" />
+    <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+      <TextBlock Text="会话 ID" />
+      <TextBox x:Name="IdBox" TextChanged="IdChanged" AutomationProperties.Name="会话 ID" Margin="0,4,0,10" />
+      <DockPanel>
+        <Button Content="新会话" Click="NewClicked" DockPanel.Dock="Left" Padding="10,4"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+          <Button Content="取消" IsCancel="True" Padding="12,4" Margin="0,0,8,0"/>
+          <Button x:Name="Confirm" Content="确认选择" IsEnabled="False" Click="ConfirmClicked" Padding="12,4"/>
+        </StackPanel>
+      </DockPanel>
+    </StackPanel>
+    <ListBox x:Name="Candidates" SelectionChanged="CandidateChanged" ScrollViewer.VerticalScrollBarVisibility="Auto"
+             ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch" VirtualizingPanel.IsVirtualizing="True">
+      <ListBox.ItemTemplate>
+        <DataTemplate>
+          <StackPanel Margin="4">
+            <TextBlock Text="{Binding TitleText}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock Text="{Binding PreviewText}" TextWrapping="Wrap" Margin="0,3"/>
+            <TextBlock TextWrapping="Wrap" FontSize="11">
+              <Run Text="{Binding HistoryLabel, Mode=OneWay}"/> · <Run Text="{Binding ActivityText, Mode=OneWay}"/> · <Run Text="{Binding Id, Mode=OneWay}"/>
+            </TextBlock>
+          </StackPanel>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+  </DockPanel>
+</Window>

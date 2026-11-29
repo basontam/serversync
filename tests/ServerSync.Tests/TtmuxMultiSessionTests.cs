@@ -10,45 +10,77 @@ namespace ServerSync.Tests;
 
 public class TtmuxMultiSessionTests
 {
+    [Theory]
+    [InlineData("target 56", "serversync-client:abc", true)]
+    [InlineData("target-other 56", "serversync-client:abc", false)]
+    [InlineData("target 56", "serversync-client:abc2", false)]
+    [InlineData("target 71", "serversync-client:abc", false)]
+    public async Task AttachmentProof_MatchesOnlyExactSessionAndTaggedClientParent(string client, string marker, bool expected)
+    {
+        if (!File.Exists("/bin/sh")) { return; } // The probe runs on the POSIX host, not Windows.
+        var dir = Directory.CreateTempSubdirectory("ttmux-probe-");
+        try
+        {
+            var cmdline = Path.Combine(dir.FullName, "cmdline");
+            await File.WriteAllBytesAsync(cmdline, Encoding.UTF8.GetBytes("sh\0-c\0tmux ...\0" + marker + "\0"));
+            var probe = TtmuxLauncher.AttachmentProbe("target", "abc")
+                .Replace("\"/proc/$parent/cmdline\"", TtmuxLauncher.Q(cmdline));
+            var fixture = $"tmux() {{ printf '%s\\n' {TtmuxLauncher.Q(client)}; }}; " +
+                "ps() { [ \"$*\" = '-o ppid= -p 56' ] && printf ' 99\\n'; }; sleep() { :; }; ";
+            var result = await new ServerSync.Core.Platform.ProcessRunner().RunAsync("/bin/sh", ["-c", fixture + probe]);
+            result.Success.Should().Be(expected);
+            result.StdOut.Trim().Should().Be(expected ? "attached:abc" : "");
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    private static Task Serve(string name, int requests, CancellationToken ct, Func<string?, JsonElement, object> reply) =>
+        Task.WhenAll(Enumerable.Range(0, requests).Select(async _ =>
+        {
+            using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
+                PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            await pipe.WaitForConnectionAsync(ct);
+            using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
+            using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+            using var request = JsonDocument.Parse((await reader.ReadLineAsync(ct))!);
+            var root = request.RootElement;
+            var result = reply(root.GetProperty("method").GetString(), root);
+            await writer.WriteLineAsync(JsonSerializer.Serialize(new { id = root.GetProperty("id").GetInt64(), result }));
+        }));
+
     [Fact]
     public async Task RunningTtmux_OpensDifferentSessionsAndReusesOnlySameSession()
     {
         var pipeName = "ttmux-test-" + Guid.NewGuid().ToString("N");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var runs = new List<JsonElement>();
-        var server = Task.Run(async () =>
+        var server = Serve(pipeName, 9, timeout.Token, (method, root) =>
         {
-            // 三次启动，每次 ping、run_workspace、select_workspace 各一个连接。
-            for (var i = 0; i < 9; i++)
+            if (method == "ping") { return "pong"; }
+            if (method == "run_workspace")
             {
-                using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
-                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
-                await pipe.WaitForConnectionAsync(timeout.Token);
-                using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
-                using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
-                using var request = JsonDocument.Parse((await reader.ReadLineAsync(timeout.Token))!);
-                var method = request.RootElement.GetProperty("method").GetString();
-                object result = "ok";
-                if (method == "ping") { result = "pong"; }
-                if (method == "run_workspace")
-                {
-                    runs.Add(request.RootElement.GetProperty("params").Clone());
-                    result = new { delivered = true };
-                }
-                await writer.WriteLineAsync(JsonSerializer.Serialize(new
-                {
-                    id = request.RootElement.GetProperty("id").GetInt64(), result,
-                }));
+                runs.Add(root.GetProperty("params").Clone());
+                return new { delivered = true };
             }
-        }, timeout.Token);
+            return "ok";
+        });
         // 若误启动第二个 exe，此不存在的路径会让测试失败。
-        var launcher = new TtmuxLauncher("不存在的-ttmux.exe", new TtmuxPipeClient(pipeName));
+        var checkedTokens = new HashSet<string>();
+        var launcher = new TtmuxLauncher("不存在的-ttmux.exe", new TtmuxPipeClient(pipeName),
+            verifyAttachment: (_, token, _) =>
+            {
+                checkedTokens.Add(token).Should().BeTrue();
+                runs[^1].GetProperty("cmd").GetString().Should().Contain("serversync-client:" + token);
+                return Task.FromResult(checkedTokens.Count < 3);
+            });
         var ws = new Workspace { Name = "服务器", SshHost = "host", LocalPath = "local", RemotePath = "/same-project", ClaudeSessionId = "session-a" };
         (await launcher.OpenClaudeAsync(ws, timeout.Token)).Success.Should().BeTrue();
         ws.ClaudeSessionId = "session-b";
         (await launcher.OpenClaudeAsync(ws, timeout.Token)).Success.Should().BeTrue();
         ws.ClaudeSessionId = "session-a";
-        (await launcher.OpenClaudeAsync(ws, timeout.Token)).Success.Should().BeTrue();
+        var missed = await launcher.OpenClaudeAsync(ws, timeout.Token);
+        missed.Success.Should().BeFalse();
+        missed.Unconfirmed.Should().BeTrue();
         await server;
 
         runs.Should().HaveCount(3);
@@ -61,35 +93,31 @@ public class TtmuxMultiSessionTests
     }
 
     [Fact]
-    public async Task KnownSession_AlreadyConnectedKeepsExistingConnectionAfterSyncPathChange()
+    public async Task AlreadyConnected_RechecksOriginalClientOrReturnsUnconfirmed()
     {
         var pipeName = "ttmux-test-" + Guid.NewGuid().ToString("N");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var server = Task.Run(async () =>
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var deliveries = 0;
+        var server = Serve(pipeName, 12, timeout.Token, (method, _) =>
         {
-            for (var i = 0; i < 3; i++)
-            {
-                using var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
-                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
-                await pipe.WaitForConnectionAsync(timeout.Token);
-                using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
-                using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
-                using var request = JsonDocument.Parse((await reader.ReadLineAsync(timeout.Token))!);
-                var method = request.RootElement.GetProperty("method").GetString();
-                object result = method == "ping" ? "pong" : method == "run_workspace"
-                    ? new { warning = "当前终端已连接远端，请先退出连接再切换任务" } : "ok";
-                await writer.WriteLineAsync(JsonSerializer.Serialize(new
-                {
-                    id = request.RootElement.GetProperty("id").GetInt64(), result,
-                }));
-            }
-        }, timeout.Token);
-        var ws = new Workspace { Name = "服务器", SshHost = "host", LocalPath = "", RemotePath = "/changed-sync-path", ClaudeSessionId = "session-a" };
-        var launcher = new TtmuxLauncher("不存在的-ttmux.exe", new TtmuxPipeClient(pipeName));
-        var result = await launcher.OpenClaudeAsync(ws, timeout.Token);
+            if (method == "ping") { return "pong"; }
+            if (method == "run_workspace" && ++deliveries != 2)
+                return new { warning = "当前终端已连接远端，请先退出连接再切换任务" };
+            return "ok";
+        });
+        var ws = new Workspace { Name = pipeName, SshHost = "fixture-host", LocalPath = "", RemotePath = "/old", ClaudeSessionId = "session-a" };
+        var verified = new List<string>();
+        var launcher = new TtmuxLauncher("不存在的-ttmux.exe", new TtmuxPipeClient(pipeName),
+            verifyAttachment: (_, token, _) => { verified.Add(token); return Task.FromResult(verified.Count < 3); });
+        (await launcher.OpenClaudeAsync(ws, timeout.Token)).Unconfirmed.Should().BeTrue();
+        verified.Should().BeEmpty();
+        (await launcher.OpenClaudeAsync(ws, timeout.Token)).Success.Should().BeTrue();
+        ws.RemotePath = "/changed-sync-path";
+        (await launcher.OpenClaudeAsync(ws, timeout.Token)).Success.Should().BeTrue();
+        (await launcher.OpenClaudeAsync(ws, timeout.Token)).Unconfirmed.Should().BeTrue();
         await server;
-        result.Success.Should().BeTrue();
-        result.Message.Should().Contain("沿用已打开的远端连接");
+        verified.Should().HaveCount(3);
+        verified.Distinct().Should().ContainSingle();
     }
 
     [Fact]

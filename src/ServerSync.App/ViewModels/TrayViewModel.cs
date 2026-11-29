@@ -229,8 +229,8 @@ public sealed partial class TrayViewModel : ObservableObject
                 .OpenClaudeAsync(ServerSync.Core.Terminal.TtmuxLauncher.PrepareClaudeLaunch(
                     ws, ws.ClaudeSessionId)).ConfigureAwait(true);
             EngineStatus = result.Success
-                ? $"Claude 已在 ttmux 打开（{result.WorkspaceName}）"
-                : $"启动失败：{result.Message}";
+                ? result.Message ?? $"Claude 已在 ttmux 打开（{result.WorkspaceName}）"
+                : result.Unconfirmed ? result.Message! : $"启动失败：{result.Message}";
         }
         catch (Exception ex)
         {

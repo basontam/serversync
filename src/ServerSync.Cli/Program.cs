@@ -608,23 +608,9 @@ internal static class Program
         if (!await client.PingAsync())
         {
             Console.WriteLine("ttmux 未运行，尝试启动…");
-            if (await launcher.OpenClaudeAsync(new Workspace
-                {
-                    Name = "pipe-test",
-                    SshHost = "localhost",
-                    LocalPath = Directory.GetCurrentDirectory(),
-                    RemotePath = "/tmp",
-                    ClaudeCommand = "echo",   // 不真连 SSH
-                }).ConfigureAwait(false) is { Success: false })
+            if (await launcher.EnsureTtmuxReadyAsync().ConfigureAwait(false) is { } error)
             {
-                Console.WriteLine("启动失败");
-                return 1;
-            }
-
-            // OpenClaude 内部会等管道，但为稳妥再探一次
-            if (!await client.PingAsync())
-            {
-                Console.WriteLine("管道仍未就绪");
+                Console.WriteLine(error);
                 return 1;
             }
         }

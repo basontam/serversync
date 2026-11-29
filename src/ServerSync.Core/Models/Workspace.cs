@@ -88,13 +88,24 @@ public sealed class Workspace
 
     /// <summary>Claude Code 对话会话 ID；为空时启动新会话。</summary>
     public string ClaudeSessionId { get; set; } = string.Empty;
+    public bool SessionPathsPending { get; set; }
+
+    // Called only by the confirmed picker. Keep the old pair intact until the new pair is saved.
+    public void ConfirmClaudeBinding(string sessionId)
+    {
+        if (string.Equals(ClaudeSessionId, sessionId, StringComparison.OrdinalIgnoreCase)) { return; }
+        RememberClaudeSessionPaths();
+        if (RestoreClaudeSessionPaths(sessionId)) { SessionPathsPending = false; return; }
+        ClaudeSessionId = sessionId;
+        SessionPathsPending = true;
+    }
 
     /// <summary>各会话已由用户确认的同步目录，不根据会话摘要或文件名猜测。</summary>
     public Dictionary<string, ClaudeSessionSyncPaths> ClaudeSessionPaths { get; set; } = [];
 
     public void RememberClaudeSessionPaths()
     {
-        if (string.IsNullOrWhiteSpace(ClaudeSessionId) || string.IsNullOrWhiteSpace(LocalPath) ||
+        if (SessionPathsPending || string.IsNullOrWhiteSpace(ClaudeSessionId) || string.IsNullOrWhiteSpace(LocalPath) ||
             string.IsNullOrWhiteSpace(RemotePath)) { return; }
         ClaudeSessionPaths[ClaudeSessionId.Trim().ToLowerInvariant()] = new(
             SshHost, LocalPath, RemotePath, RemoteRootPath, RemoteSessionId, ClaudeWorkingDir);

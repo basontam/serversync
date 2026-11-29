@@ -13,6 +13,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Terminal/session-list.js" LogicalName="ServerSync.session-list.js" />
+    <EmbeddedResource Include="Terminal/session-list.py" LogicalName="ServerSync.session-list.py" />
     <!-- 让测试项目访问 internal 成员，避免仅为测试而把内部实现提升为 public API -->
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
       <_Parameter1>ServerSync.Tests</_Parameter1>
