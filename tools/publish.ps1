@@ -59,7 +59,7 @@ Write-Host "`n[1/4] dotnet publish (self-contained, single-file)..."
     -o $outDir
 if ($LASTEXITCODE -ne 0) { throw "publish 失败" }
 
-# 2. 拷贝 Mutagen runtime（规格 §3.1 分发策略：<app>/runtime/mutagen/）
+# 2. 拷贝 Mutagen runtime到应用目录的 runtime/mutagen/
 Write-Host "`n[2/4] 拷贝 Mutagen runtime..."
 $mutagenSrc = Join-Path $root "runtime\mutagen"
 $mutagenDst = Join-Path $outDir "runtime\mutagen"

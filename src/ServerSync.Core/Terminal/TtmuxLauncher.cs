@@ -49,7 +49,7 @@ public sealed class TtmuxException(string message, int code = 0) : Exception(mes
 
 /// <summary>
 /// ttmux Named Pipe 客户端。
-/// 协议：\\.\pipe\ttmux，每条消息一行 JSON（行分隔），见规格 §7.1。
+/// 协议：\\.\pipe\ttmux，每条消息一行 JSON（行分隔）。
 /// 每次调用开一个新连接，用完即关，不长期持有。
 /// </summary>
 public sealed class TtmuxPipeClient(string pipeName = "ttmux")

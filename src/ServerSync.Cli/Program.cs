@@ -13,7 +13,7 @@ namespace ServerSync.Cli;
 
 /// <summary>
 /// 调试与 P0 验证用 CLI。
-/// 核心用途：抓取 Mutagen 真实 JSON 输出以固化契约（规格 §10.1b）。
+/// 核心用途：抓取 Mutagen 真实 JSON 输出以固化契约。
 /// </summary>
 internal static class Program
 {
@@ -329,8 +329,8 @@ internal static class Program
     private static string RequireMutagen() =>
         ToolLocator.FindMutagen()
         ?? throw new InvalidOperationException(
-            "未找到 mutagen.exe。请放到 <app>/runtime/mutagen/ 或加入 PATH，" +
-            "或参见《技术实现规格》§3.1 自建。");
+            "未找到 mutagen.exe。请放到应用目录下的 runtime/mutagen/ 或加入 PATH。" +
+            "构建说明见仓库 README.md 的 Mutagen 运行时一节。");
 
     // ---------- scan-local ----------
 

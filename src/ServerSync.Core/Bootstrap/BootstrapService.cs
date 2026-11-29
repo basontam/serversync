@@ -26,7 +26,7 @@ public enum BootstrapPhase
 
 /// <summary>
 /// 首包进度。OverallFraction 为三阶段加权的总进度：
-/// 打包 [0.05,0.15) / 传输 [0.15,0.75) / 解压 [0.75,0.95)，见规格 §8.5。
+/// 打包 [0.05,0.15) / 传输 [0.15,0.75) / 解压 [0.75,0.95)。
 /// </summary>
 public sealed record BootstrapProgress(
     BootstrapPhase Phase,
@@ -78,7 +78,7 @@ public sealed record BootstrapResult(
 /// <summary>
 /// 首包同步：目标端为空时，全量打包 → 传输 → 原子落位 → 写基线快照。
 ///
-/// 格式决策（方案 §5.2）：
+/// 格式决策：
 ///   tar.gz（默认）：可管道流式；mtime/权限/软链原生保真，无需还原
 ///   zip/7z：中央目录在尾部无法流式 → 整包落盘；mtime 保真取决于打包工具
 ///           → 强制 manifest + RestoreAttributes 还原 pass

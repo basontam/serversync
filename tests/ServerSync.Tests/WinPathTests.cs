@@ -5,7 +5,7 @@ using Xunit;
 
 namespace ServerSync.Tests;
 
-/// <summary>对应规格 §1.4 的单测用例清单。</summary>
+/// <summary>Windows 路径校验用例。</summary>
 public class WinPathTests
 {
     // ---------- ToRelative ----------

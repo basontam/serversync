@@ -17,7 +17,7 @@ public sealed class MutagenVersionMismatchException(string expected, string actu
 
 /// <summary>
 /// Mutagen CLI 封装。所有状态读取走 --template='{{ json . }}'，
-/// 绝不解析人类可读文本。见规格 §3.2。
+/// 绝不解析人类可读文本。
 /// </summary>
 public sealed class MutagenBridge(string mutagenPath, ProcessRunner? runner = null)
 {
@@ -140,7 +140,7 @@ public sealed class MutagenBridge(string mutagenPath, ProcessRunner? runner = nu
         return SessionName(ws);
     }
 
-    /// <summary>构造 create 参数。见规格 §3.4。</summary>
+    /// <summary>构造 create 参数。</summary>
     public static List<string> BuildCreateArgs(Workspace ws, WorkMode mode)
     {
         var args = new List<string>

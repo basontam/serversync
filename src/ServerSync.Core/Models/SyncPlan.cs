@@ -1,6 +1,6 @@
 namespace ServerSync.Core.Models;
 
-/// <summary>文件系统条目。目录也要建模——空目录必须同步，见规格 §5.2。</summary>
+/// <summary>文件系统条目。目录也要建模——空目录必须同步。</summary>
 public sealed record Entry(
     string Path,
     bool IsDir,

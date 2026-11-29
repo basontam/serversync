@@ -83,7 +83,7 @@ public sealed partial class ChangeRowViewModel(FileChange change) : ObservableOb
     };
 }
 
-/// <summary>冲突裁决行。四选一，见规格 §4.2。</summary>
+/// <summary>冲突裁决行。四选一。</summary>
 public sealed partial class ConflictRowViewModel(ConflictItem item) : ObservableObject
 {
     [ObservableProperty]

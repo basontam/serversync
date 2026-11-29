@@ -6,7 +6,6 @@ namespace ServerSync.Core.Observability;
 
 /// <summary>
 /// SQLite 状态库。承载基线快照、活动流、问题流、回收站索引、失败清单、历史。
-/// DDL 见《技术实现规格》§6。
 /// </summary>
 public sealed class StateStore : IDisposable
 {

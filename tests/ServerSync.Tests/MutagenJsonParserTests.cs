@@ -5,7 +5,7 @@ using Xunit;
 namespace ServerSync.Tests;
 
 /// <summary>
-/// Mutagen JSON 契约测试（规格 §10.1b）。
+/// Mutagen JSON 契约测试。
 /// 这些样本按 pkg/api/models 的结构手工构造，用于验证 DTO 能正确处理：
 ///   1. Go 嵌入指针字段被【提升到父层级】（不是嵌套对象）
 ///   2. omitempty 导致的【键缺失】（不是 null，是整个键不存在）

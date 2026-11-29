@@ -7,7 +7,7 @@ namespace ServerSync.Core.Scanning;
 /// <summary>
 /// 本地目录枚举。
 ///
-/// 三个必须注意的点（均为自审修订项）：
+/// 三个必须注意的点：
 ///   1. 类型是 `EnumerationOptions`，不是 AlphaFS 的 DirectoryEnumerationOptions
 ///   2. `AttributesToSkip` 默认值是 Hidden|System，必须显式覆盖 ——
 ///      否则 .env / .gitignore 在 Windows 上常被标记隐藏而被静默漏掉

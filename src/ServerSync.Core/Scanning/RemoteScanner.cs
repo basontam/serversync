@@ -8,7 +8,7 @@ namespace ServerSync.Core.Scanning;
 /// 远端目录枚举。
 ///
 /// 主路径用 `ssh + find -printf` —— **一次往返**拿到全部元数据（类型/大小/纳秒 mtime/
-/// 权限位/软链目标/路径）。相比规格原先设想的「SFTP 递归列举 + 连接池」，
+/// 权限位/软链目标/路径）。相比 SFTP 递归列举，
 /// 万级文件从数千次往返降到 1 次，实测差异是数量级级别。
 ///
 /// 回退路径：远端无 GNU find（BusyBox / macOS）时降级为 SFTP 递归。

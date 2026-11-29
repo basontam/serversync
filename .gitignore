@@ -10,12 +10,14 @@ dist/
 
 # 会话工作区数据（本地记忆，不入库）
 .workbuddy/
+/AGENTS.md
+/CLAUDE.md
 
 # NuGet
 *.nupkg
 .nuget-packages/
 
-# Mutagen 运行时产物（约 100MB，不入库；按《技术实现规格》§3.1 从制品库获取）
+# Mutagen 运行时产物（不入库，构建与分发见 README.md）
 runtime/mutagen/*.exe
 runtime/mutagen/*.tar.gz
 

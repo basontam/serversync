@@ -14,7 +14,7 @@ public static class ToolLocator
 
         var candidates = new List<string>
         {
-            // 随应用分发（规格 §3.1 的分发策略）
+            // 随应用分发的运行时
             Path.Combine(AppContext.BaseDirectory, "runtime", "mutagen", "mutagen.exe"),
             Path.Combine(AppContext.BaseDirectory, "mutagen.exe"),
         };

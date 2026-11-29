@@ -32,7 +32,7 @@ public sealed class SyncOptions
     /// </summary>
     public ChecksumPolicy Checksum { get; set; } = ChecksumPolicy.Checksum;
 
-    /// <summary>仅作用于跨端比较，绝不用于与基线比较。见规格 §5.4。</summary>
+    /// <summary>仅作用于跨端比较，绝不用于与基线比较。</summary>
     public int ModifyWindowSeconds { get; set; } = 1;
 
     public bool FollowSymlinks { get; set; }
@@ -248,7 +248,7 @@ public sealed class AppConfig
 
     public List<Workspace> Workspaces { get; set; } = [];
 
-    /// <summary>锁定的 Mutagen 版本，与实际不符则拒绝启动。见规格 §3.2。</summary>
+    /// <summary>锁定的 Mutagen 版本，与实际不符则拒绝启动。</summary>
     public string PinnedMutagenVersion { get; set; } = "0.18.1";
 
     public string? MutagenPath { get; set; }

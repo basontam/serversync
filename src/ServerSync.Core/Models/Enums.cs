@@ -1,6 +1,6 @@
 namespace ServerSync.Core.Models;
 
-/// <summary>端点身份：固定不变。借鉴 Mutagen 的 alpha/beta 命名法，见规格 §2.1。</summary>
+/// <summary>端点身份：固定不变。借鉴 Mutagen 的 alpha/beta 命名法。</summary>
 public enum Endpoint
 {
     Local,
@@ -23,7 +23,7 @@ public enum ChangeFlow
     RemoteToLocal,
 }
 
-/// <summary>三种工作模式，映射到 Mutagen 的 sync-mode + watch-mode 组合，见规格 §3.4。</summary>
+/// <summary>三种工作模式，映射到 Mutagen 的 sync-mode + watch-mode 组合。</summary>
 public enum WorkMode
 {
     /// <summary>two-way-safe + watch-mode=portable。默认。</summary>
@@ -85,7 +85,7 @@ public enum SafetyLevel
     Blocked,
 }
 
-/// <summary>同步根的形态问题。借鉴 Mutagen 的两条约束，见规格 §2.6。</summary>
+/// <summary>同步根的形态问题。借鉴 Mutagen 的两条约束。</summary>
 public enum RootIssue
 {
     IsSymlink,

@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace ServerSync.Core.Platform;
 
 /// <summary>
-/// 路径形态问题。写入本地前必须校验，见规格 §1.3。
+/// 路径形态问题。写入本地前必须校验。
 /// </summary>
 public enum PathIssue
 {
